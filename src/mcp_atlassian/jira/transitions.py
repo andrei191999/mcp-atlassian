@@ -223,8 +223,12 @@ class TransitionsMixin(JiraClient, IssueOperationsProto, UsersOperationsProto):
                 url = f"{base_url}/{issue_key}/transitions"
                 self.jira.post(url, data=payload)
 
-            # Return the updated issue
-            return self.get_issue(issue_key)
+            # D21: compact re-fetch (no description, no comments)
+            return self.get_issue(
+                issue_key,
+                fields="key,summary,status,assignee",
+                comment_limit=0,
+            )
         except ValueError as e:
             logger.error(f"Value error transitioning issue {issue_key}: {str(e)}")
             raise
@@ -347,17 +351,24 @@ class TransitionsMixin(JiraClient, IssueOperationsProto, UsersOperationsProto):
             if value is None:
                 continue
 
-            # Handle special case for assignee
+            # Assignee: DC uses {name:...}, Cloud uses accountId (D21)
             if key == "assignee" and isinstance(value, str):
-                try:
-                    # Check if _get_account_id is available (from UsersMixin)
-                    account_id = self._get_account_id(value)
-                    sanitized_fields[key] = {"accountId": account_id}
-                except Exception as e:  # noqa: BLE001 - Intentional fallback with logging
-                    error_msg = f"Could not resolve assignee '{value}': {str(e)}"
-                    logger.warning(error_msg)
-                    # Skip this field
-                    continue
+                if not self.config.is_cloud:
+                    # DC / Server: use the {name: ...} format directly
+                    sanitized_fields[key] = {"name": value}
+                else:
+                    try:
+                        account_id = self._get_account_id(value)
+                        sanitized_fields[key] = {"accountId": account_id}
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(
+                            f"Could not resolve assignee '{value}': {str(e)}"
+                        )
+                        continue
+            elif isinstance(value, str) and key not in ("comment",):
+                # D21: plain string values are wrapped as {name: value} for Jira
+                # option/resolution/priority-like fields. Pass-through dicts unchanged.
+                sanitized_fields[key] = {"name": value}
             else:
                 sanitized_fields[key] = value
 

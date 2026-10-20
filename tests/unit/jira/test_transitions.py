@@ -151,11 +151,13 @@ class TestTransitionsMixin:
             "issue/TEST-123/transitions",
             {"transition": {"id": "10"}},
         )
-        transitions_mixin.get_issue.assert_called_once_with("TEST-123")
+        # D21: get_issue is called with compact fields and no comments
+        transitions_mixin.get_issue.assert_called_once_with(
+            "TEST-123", fields="key,summary,status,assignee", comment_limit=0
+        )
         assert isinstance(result, JiraIssue)
         assert result.key == "TEST-123"
         assert result.summary == "Test Issue"
-        assert result.description == "Issue content"
 
     def test_transition_issue_with_int_id(self, transitions_mixin: TransitionsMixin):
         """Test transition_issue with int transition ID."""
@@ -310,8 +312,10 @@ class TestTransitionsMixin:
             {"transition": {"id": "10"}},
         )
 
-        # Verify result
-        transitions_mixin.get_issue.assert_called_once_with("TEST-123")
+        # Verify result (D21: compact get_issue call)
+        transitions_mixin.get_issue.assert_called_once_with(
+            "TEST-123", fields="key,summary,status,assignee", comment_limit=0
+        )
         assert isinstance(result, JiraIssue)
 
     def test_transition_issue_uses_v3_on_cloud(
@@ -654,3 +658,46 @@ class TestTransitionsMixin:
             transition_data["update"]["comment"][0]["add"]["body"]
             == "Converted comment"
         )
+
+    # D21 tests
+
+    def test_sanitize_assignee_dc_uses_name(self, transitions_mixin: TransitionsMixin):
+        """Server/DC: assignee string becomes {name: ...} without account lookup."""
+        transitions_mixin.config = MagicMock()
+        transitions_mixin.config.is_cloud = False
+        # _get_account_id should NOT be called for DC assignee
+        transitions_mixin._get_account_id = MagicMock()
+
+        result = transitions_mixin._sanitize_transition_fields({"assignee": "jdoe"})
+
+        transitions_mixin._get_account_id.assert_not_called()
+        assert result["assignee"] == {"name": "jdoe"}
+
+    def test_sanitize_assignee_cloud_uses_account_id(
+        self, transitions_mixin: TransitionsMixin
+    ):
+        """Cloud: assignee string is resolved via _get_account_id → accountId."""
+        transitions_mixin.config = MagicMock()
+        transitions_mixin.config.is_cloud = True
+        transitions_mixin._get_account_id = MagicMock(return_value="acc-123")
+
+        result = transitions_mixin._sanitize_transition_fields({"assignee": "jdoe"})
+
+        transitions_mixin._get_account_id.assert_called_once_with("jdoe")
+        assert result["assignee"] == {"accountId": "acc-123"}
+
+    def test_sanitize_formats_resolution(self, transitions_mixin: TransitionsMixin):
+        """Resolution string value becomes {name: value} via write formatter."""
+        result = transitions_mixin._sanitize_transition_fields(
+            {"resolution": "Done"}
+        )
+        assert result["resolution"] == {"name": "Done"}
+
+    def test_transition_reply_trimmed(self, transitions_mixin: TransitionsMixin):
+        """Transition reply has no description and no comments (trimmed re-fetch)."""
+        transitions_mixin.transition_issue("TEST-123", "10")
+
+        # Verify get_issue was called with limited fields and no comments
+        call_kwargs = transitions_mixin.get_issue.call_args[1]
+        assert "description" not in str(call_kwargs.get("fields", "") or "")
+        assert call_kwargs.get("comment_limit", None) == 0

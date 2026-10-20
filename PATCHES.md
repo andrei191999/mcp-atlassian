@@ -322,6 +322,23 @@ A user string that matches several people must not silently pick one (Review Foc
 
 ---
 
+## Patch 17 — D21: DC-safe transition fields, trimmed reply
+
+**Linear:** D21 (2.3.0 plan item)
+**Files changed:**
+- `src/mcp_atlassian/jira/transitions.py` — `_sanitize_transition_fields`: DC assignee → `{name: ...}` (no lookup); Cloud keeps `_get_account_id`; plain string values wrapped as `{name: value}` for option-like fields; `transition_issue` re-fetches with `fields="key,summary,status,assignee"` and `comment_limit=0`
+- `tests/unit/jira/test_transitions.py` — 4 new D21 tests; 2 existing `get_issue` assertions updated for new compact call signature
+
+**Rationale:**
+On Server/DC, transition assignee fields must use `{"name": ...}` not `accountId`. Resolution and similar option fields sent as plain strings need wrapping. The re-fetch was returning the full issue (description + all comments), wasting tokens after every status change.
+
+**Re-applying on upstream upgrade:**
+1. Check `_sanitize_transition_fields` in `jira/transitions.py` — ensure DC assignee path and string-to-name wrapping.
+2. Check `transition_issue` return call — `fields="key,summary,status,assignee"`, `comment_limit=0`.
+3. Run `uv run pytest tests/unit/jira/test_transitions.py`.
+
+---
+
 ## Patch 14 — D15: jira_save_attachments
 
 **Linear:** D15 (2.3.0 plan item)
