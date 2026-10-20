@@ -194,3 +194,20 @@ Patch 6 made set-but-empty fail-safe, but any other unrecognised value (an unexp
 **Re-applying on upstream upgrade:**
 1. Check `utils/io.py` — keep the explicit `_FALSY`/`_TRUTHY` sets and the fail-closed default on top of Patch 6.
 2. Run `uv run pytest tests/unit/test_read_only_empty_env.py`.
+
+---
+
+## Patch 10 — D18: Transitions return the target status
+
+**Linear:** D18 (2.3.0 plan item)
+**Files changed:**
+- `src/mcp_atlassian/jira/transitions.py` — handle `to` as a plain string (atlassian-python-api DC shape); cast `id` to `str`
+- `tests/unit/jira/test_transitions.py` — new test `test_get_available_transitions_library_shape`
+
+**Rationale:**
+`atlassian.Jira.get_issue_transitions` returns `{"id": int, "name": str, "to": "<status name>"}` on DC 8.20 — `to` is a plain string, not a dict. The existing code only handled `to` as a dict (Cloud shape), so `to_status` was never set for DC transitions and agents lost the main disambiguator (transition names often differ from target status names). The fix adds `elif isinstance(transition["to"], str)` after the dict branch. `id` is also cast to `str` for consistency (the library returns an int). Existing tests are unaffected (they mock `to_status`/`status` keys directly).
+
+**Re-applying on upstream upgrade:**
+1. Check `get_available_transitions` in `jira/transitions.py` — ensure both the dict and string branches for `to` are present.
+2. Ensure `id` is cast to `str`.
+3. Run `uv run pytest tests/unit/jira/test_transitions.py`.

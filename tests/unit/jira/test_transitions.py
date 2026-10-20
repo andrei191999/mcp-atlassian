@@ -103,6 +103,29 @@ class TestTransitionsMixin:
         assert isinstance(result, list)
         assert len(result) == 0
 
+    def test_get_available_transitions_library_shape(
+        self, transitions_mixin: TransitionsMixin
+    ):
+        """Test get_available_transitions with the real atlassian-python-api shape.
+
+        The library returns {"id": int, "name": str, "to": str} (the target status
+        name as a plain string), which is different from the dict shape in the existing
+        test.  D18 adds a branch that handles this case so to_status is populated.
+        """
+        mock_transitions = [
+            {"id": 291, "name": "In Progress", "to": "In Progress"},
+            {"id": 351, "name": "Estimate", "to": "Estimate"},
+        ]
+        transitions_mixin.jira.get_issue_transitions.return_value = mock_transitions
+
+        result = transitions_mixin.get_available_transitions("TEST-123")
+
+        assert len(result) == 2
+        assert result[0]["id"] == "291"
+        assert result[0]["to_status"] == "In Progress"
+        assert result[1]["id"] == "351"
+        assert result[1]["to_status"] == "Estimate"
+
     def test_get_available_transitions_with_error(
         self, transitions_mixin: TransitionsMixin
     ):

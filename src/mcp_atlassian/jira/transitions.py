@@ -45,15 +45,18 @@ class TransitionsMixin(JiraClient, IssueOperationsProto, UsersOperationsProto):
 
                 # Extract the essential information
                 transition_info = {
-                    "id": transition.get("id", ""),
+                    "id": str(transition.get("id", "")),
                     "name": transition.get("name", ""),
                 }
 
                 # Handle "to" field in different formats
                 to_status = None
-                # Option 1: 'to' field with sub-fields
+                # Option 1: 'to' field as a dict (Cloud shape)
                 if "to" in transition and isinstance(transition["to"], dict):
                     to_status = transition["to"].get("name")
+                # Option 1b: 'to' field as a string (atlassian-python-api DC shape)
+                elif "to" in transition and isinstance(transition["to"], str):
+                    to_status = transition["to"]
                 # Option 2: 'to_status' field directly
                 elif "to_status" in transition:
                     to_status = transition.get("to_status")
