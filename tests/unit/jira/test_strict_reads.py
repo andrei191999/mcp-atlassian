@@ -1,6 +1,6 @@
 """Tests for D16: raise_if_strict at each mixin swallow site."""
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 import requests
@@ -226,7 +226,7 @@ def test_field_options_field_not_on_screen_strict(jira_fetcher: JiraFetcher):
 
 
 def test_every_listed_site_calls_raise_if_strict():
-    """AST scan: each documented except block in the mixin sources calls raise_if_strict."""
+    """AST scan: each mixin module has raise_if_strict in at least one except block."""
     import ast
     import inspect
     import textwrap

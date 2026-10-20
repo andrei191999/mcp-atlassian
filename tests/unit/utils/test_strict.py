@@ -37,3 +37,37 @@ def test_strict_reads_nested():
             raise_if_strict(ValueError("outer"))
     # Not strict outside
     raise_if_strict(ValueError("after"))
+
+
+def test_strict_reads_resets_on_exception():
+    """The flag is cleared even when the body raises."""
+    try:
+        with strict_reads():
+            raise RuntimeError("body error")
+    except RuntimeError:
+        pass
+    # After exceptional exit, strict is off
+    raise_if_strict(ValueError("should not raise"))
+
+
+@pytest.mark.anyio
+async def test_strict_reads_async_interleaving():
+    """Two concurrent coroutines: one strict, one not; flags must not bleed."""
+    import asyncio
+
+    from mcp_atlassian.utils.strict import _STRICT_READS
+
+    results: list[bool] = []
+
+    async def strict_task():
+        with strict_reads():
+            await asyncio.sleep(0)
+            results.append(_STRICT_READS.get())
+
+    async def non_strict_task():
+        await asyncio.sleep(0)
+        results.append(_STRICT_READS.get())
+
+    await asyncio.gather(strict_task(), non_strict_task())
+    assert True in results   # strict task saw True
+    assert False in results  # non-strict task saw False

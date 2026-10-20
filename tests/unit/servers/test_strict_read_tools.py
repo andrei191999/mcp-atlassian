@@ -4,6 +4,7 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+import requests
 from fastmcp import Client
 from fastmcp.exceptions import ToolError
 
@@ -142,3 +143,107 @@ async def test_get_issue_include_errors(monkeypatch):
     assert "transitions" in data["include_errors"], (
         "include_errors.transitions should record the failure reason"
     )
+
+
+# ---------------------------------------------------------------------------
+# Real mixin-path tests (D16 review gaps 1 and 2)
+# ---------------------------------------------------------------------------
+
+
+@pytest.fixture
+def real_jira_fetcher():
+    """JiraFetcher with a mocked jira client — real mixin code runs."""
+    from unittest.mock import patch
+
+    from mcp_atlassian.jira import JiraFetcher
+    from mcp_atlassian.jira.config import JiraConfig
+
+    config = JiraConfig(
+        url="https://test.atlassian.net",
+        auth_type="basic",
+        username="test_user",
+        api_token="test_token",
+    )
+    mock_jira = MagicMock()
+    with patch("atlassian.Jira") as _cls:
+        _cls.return_value = mock_jira
+        fetcher = JiraFetcher(config=config)
+        fetcher.jira = mock_jira
+        yield fetcher
+
+
+@pytest.mark.anyio
+async def test_read_tool_real_mixin_backend_failure_is_error(
+    real_jira_fetcher: JiraFetcher, monkeypatch
+):
+    """Gap-2: backend jira API failure propagates via real mixin as ToolError."""
+    real_jira_fetcher.jira.get_project_components = MagicMock(
+        side_effect=requests.HTTPError("No project could be found with key 'NOPE'")
+    )
+    monkeypatch.setattr(
+        "mcp_atlassian.servers.jira.get_jira_fetcher",
+        AsyncMock(return_value=real_jira_fetcher),
+    )
+
+    with pytest.raises(ToolError) as exc:
+        async with Client(jira_mcp) as client:
+            await client.call_tool("get_project_components", {"project_key": "NOPE"})
+
+    assert "No project could be found" in str(exc.value), (
+        f"Expected the real error reason in ToolError; got: {exc.value}"
+    )
+
+
+@pytest.mark.anyio
+async def test_write_tool_real_mixin_soft_fallback(
+    real_jira_fetcher: JiraFetcher, monkeypatch
+):
+    """Gap-1: write tool path swallows get_project_issue_types failure softly.
+
+    Using issue_type='Epic' triggers _find_epic_issue_type_id → get_project_issue_types
+    → backend HTTPError. The write tool is NOT in strict_reads, so raise_if_strict
+    is a no-op; error is soft-swallowed and create_issue succeeds.
+    """
+    # Backend get_project_issue_types call raises
+    real_jira_fetcher.jira.issue_createmeta_issuetypes = MagicMock(
+        side_effect=requests.HTTPError("boom")
+    )
+    # Actual create_issue API call succeeds
+    real_jira_fetcher.jira.create_issue = MagicMock(
+        return_value={"id": "1", "key": "TEST-1", "self": "https://jira.example.com/1"}
+    )
+    # Re-fetch after create (issues.py calls self.jira.get_issue, not self.get_issue)
+    status_cat = {
+        "id": 4,
+        "key": "indeterminate",
+        "colorName": "yellow",
+        "name": "In Progress",
+    }
+    real_jira_fetcher.jira.get_issue = MagicMock(
+        return_value={
+            "id": "1",
+            "key": "TEST-1",
+            "fields": {
+                "summary": "Epic test",
+                "status": {"id": "1", "name": "Open", "statusCategory": status_cat},
+                "issuetype": {"name": "Epic"},
+                "comment": {"comments": []},
+            },
+        }
+    )
+
+    monkeypatch.setattr(
+        "mcp_atlassian.servers.jira.get_jira_fetcher",
+        AsyncMock(return_value=real_jira_fetcher),
+    )
+
+    async with Client(jira_mcp) as client:
+        result = await client.call_tool(
+            "create_issue",
+            {"project_key": "TEST", "summary": "Epic test", "issue_type": "Epic"},
+        )
+
+    # Write tool must NOT raise despite the internal get_project_issue_types failure
+    assert result.content is not None
+    # The real code path must have been reached (not a mock bypass)
+    real_jira_fetcher.jira.issue_createmeta_issuetypes.assert_called()
