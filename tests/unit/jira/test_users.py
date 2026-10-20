@@ -300,9 +300,9 @@ class TestUsersMixin:
 
         # Verify result
         assert account_id == "direct-account-id"
-        # Verify API call with query parameter for Cloud
+        # Verify API call with query parameter for Cloud (D20b: limit raised to 10)
         users_mixin.jira.user_find_by_user_string.assert_called_once_with(
-            query="Test User", start=0, limit=1
+            query="Test User", start=0, limit=10
         )
 
     def test_lookup_user_directly_server_dc(self, users_mixin):
@@ -326,9 +326,9 @@ class TestUsersMixin:
 
         # Verify result - should now return name instead of key for Server/DC
         assert account_id == "server-user-name"
-        # Verify API call with username parameter for Server/DC
+        # Verify API call with username parameter for Server/DC (D20b: limit=10)
         users_mixin.jira.user_find_by_user_string.assert_called_once_with(
-            username="Test User", start=0, limit=1
+            username="Test User", start=0, limit=10
         )
 
     def test_lookup_user_directly_server_dc_key_fallback(self, users_mixin):
@@ -351,9 +351,9 @@ class TestUsersMixin:
 
         # Verify result - should fallback to key when name is missing
         assert account_id == "server-user-key"
-        # Verify API call with username parameter for Server/DC
+        # Verify API call with username parameter for Server/DC (D20b: limit=10)
         users_mixin.jira.user_find_by_user_string.assert_called_once_with(
-            username="Test User", start=0, limit=1
+            username="Test User", start=0, limit=10
         )
 
     def test_lookup_user_directly_not_found(self, users_mixin):
@@ -393,7 +393,7 @@ class TestUsersMixin:
         assert account_id == "data-center-key"
         # Verify API call
         users_mixin.jira.user_find_by_user_string.assert_called_once_with(
-            username="Test User", start=0, limit=1
+            username="Test User", start=0, limit=10
         )
 
     def test_lookup_user_directly_jira_data_center_name(self, users_mixin):
@@ -418,7 +418,7 @@ class TestUsersMixin:
         assert account_id == "data-center-name"
         # Verify API call
         users_mixin.jira.user_find_by_user_string.assert_called_once_with(
-            username="Test User", start=0, limit=1
+            username="Test User", start=0, limit=10
         )
 
     def test_lookup_user_directly_error(self, users_mixin):
@@ -444,7 +444,7 @@ class TestUsersMixin:
         result = users_mixin._resolve_server_dc_user_params("jnovak@firma.cz")
         assert result == {"username": "jnovak"}
         users_mixin.jira.user_find_by_user_string.assert_called_once_with(
-            username="jnovak@firma.cz", start=0, limit=1
+            username="jnovak@firma.cz", start=0, limit=10
         )
 
     def test_resolve_server_dc_user_params_returns_key(self, users_mixin):
@@ -485,11 +485,11 @@ class TestUsersMixin:
         assert result is None
 
     def test_lookup_user_by_permissions(self, users_mixin):
-        """Test _lookup_user_by_permissions when user is found."""
+        """Test _lookup_user_by_permissions when user is found (D20b: exact match)."""
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.json.return_value = {
-            "users": [{"accountId": "permissions-account-id"}]
+            "users": [{"accountId": "permissions-account-id", "name": "username"}]
         }
         users_mixin.jira._session.get.return_value = mock_response
 
@@ -529,7 +529,7 @@ class TestUsersMixin:
             "users": [
                 {
                     "key": "data-center-permissions-key",
-                    "name": "data-center-permissions-name",
+                    "name": "username",  # D20b: name must match query exactly
                 }
             ]
         }
@@ -543,7 +543,7 @@ class TestUsersMixin:
         account_id = users_mixin._lookup_user_by_permissions("username")
 
         # Verify result - should prioritize name for Server/DC
-        assert account_id == "data-center-permissions-name"
+        assert account_id == "username"  # D20b: returns the exact-match name
         # Verify the Jira session was used
         users_mixin.jira._session.get.assert_called_once()
         assert users_mixin.jira._session.get.call_args[0][0].endswith(
@@ -561,7 +561,8 @@ class TestUsersMixin:
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.json.return_value = {
-            "users": [{"key": "data-center-permissions-key"}]
+            # D20b: key must match query for exact match when no name present
+            "users": [{"key": "username"}]
         }
 
         # Mock config.is_cloud to return False for Server/DC
@@ -572,8 +573,8 @@ class TestUsersMixin:
         # Call the method
         account_id = users_mixin._lookup_user_by_permissions("username")
 
-        # Verify result - should fallback to key when name is missing
-        assert account_id == "data-center-permissions-key"
+        # Verify result - key is the identifier returned
+        assert account_id == "username"
         # Verify the Jira session was used
         users_mixin.jira._session.get.assert_called_once()
         assert users_mixin.jira._session.get.call_args[0][0].endswith(
@@ -599,7 +600,8 @@ class TestUsersMixin:
         mock_response = MagicMock()
         mock_response.status_code = 200
         mock_response.json.return_value = {
-            "users": [{"name": "data-center-permissions-name"}]
+            # D20b: name must match query exactly
+            "users": [{"name": "username"}]
         }
 
         # Mock config.is_cloud to return False for Server/DC
@@ -610,8 +612,8 @@ class TestUsersMixin:
         # Call the method
         account_id = users_mixin._lookup_user_by_permissions("username")
 
-        # Verify result - should use name when that's all that's available
-        assert account_id == "data-center-permissions-name"
+        # Verify result - name is the identifier returned
+        assert account_id == "username"
         # Verify the Jira session was used
         users_mixin.jira._session.get.assert_called_once()
         assert users_mixin.jira._session.get.call_args[0][0].endswith(

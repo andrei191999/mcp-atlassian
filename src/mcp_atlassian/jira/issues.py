@@ -678,12 +678,26 @@ class IssuesMixin(
             assignee_identifier = None
             _assignee_ignored: list[dict[str, str]] = []
             if assignee:
-                try:
-                    assignee_identifier = self._get_account_id(assignee)
-                    self._add_assignee_to_fields(fields, assignee_identifier)
-                except ValueError as e:
-                    logger.warning(f"Could not resolve assignee: {str(e)}")
-                    _assignee_ignored = [{"field": "assignee", "reason": str(e)}]
+                # A JSON-object string (e.g. '{"name": "jdoe"}') is forwarded as-is,
+                # matching how assign_issue / update_issue handle the dict form.
+                _assignee_dict: dict | None = None
+                if isinstance(assignee, str) and assignee.strip().startswith("{"):
+                    try:
+                        import json as _json
+                        _parsed = _json.loads(assignee)
+                        if isinstance(_parsed, dict):
+                            _assignee_dict = _parsed
+                    except (ValueError, TypeError):
+                        pass
+                if _assignee_dict is not None:
+                    fields["assignee"] = _assignee_dict
+                else:
+                    try:
+                        assignee_identifier = self._get_account_id(assignee)
+                        self._add_assignee_to_fields(fields, assignee_identifier)
+                    except ValueError as e:
+                        logger.warning(f"Could not resolve assignee: {str(e)}")
+                        _assignee_ignored = [{"field": "assignee", "reason": str(e)}]
 
             # Add components if provided
             if components:

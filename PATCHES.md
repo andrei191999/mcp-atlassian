@@ -302,6 +302,26 @@ Previously, `additional_fields` that couldn't be resolved (unknown fields, forma
 
 ---
 
+## Patch 16 — D20b: Exact user resolution, dict assignee on create
+
+**Linear:** D20b (2.3.0 plan item)
+**Files changed:**
+- `src/mcp_atlassian/jira/users.py` — `_lookup_user_directly`: limit raised to 10, picks exact match (case-insensitive name/key/email/displayName); `_lookup_user_by_permissions`: exact match required, raises ValueError naming candidates when no or multiple exact matches; `_resolve_server_dc_user_params`: limit raised to 10; `except ValueError: raise` added to let exact-match errors propagate
+- `src/mcp_atlassian/jira/issues.py` — `create_issue`: JSON-object assignee string parsed and forwarded as-is (bypasses lookup), same as `assign_issue`/`update_issue`
+- `tests/unit/jira/test_users_exact.py` (new) — 4 tests
+- `tests/unit/jira/test_users.py` (updated) — limit assertions updated from 1 → 10; user dicts updated to have exact-match fields; 9 tests adjusted for new first-hit → exact-match behaviour
+
+**Rationale:**
+A user string that matches several people must not silently pick one (Review Focus 4). `{"name": …}` dict assignee must keep working unchanged (same path as `assign_issue`). Limit raised to 10 so a single request covers plausible synonym matches; exact match is then chosen from that wider pool.
+
+**Re-applying on upstream upgrade:**
+1. Check `_lookup_user_directly` — ensure `limit=10` and exact-match selection.
+2. Check `_lookup_user_by_permissions` — ensure exact-match logic and `except ValueError: raise`.
+3. Check `create_issue` in `jira/issues.py` — ensure JSON-dict assignee short-circuit.
+4. Run `uv run pytest tests/unit/jira/test_users_exact.py tests/unit/jira/test_users.py`.
+
+---
+
 ## Patch 14 — D15: jira_save_attachments
 
 **Linear:** D15 (2.3.0 plan item)

@@ -172,33 +172,35 @@ class UsersMixin(JiraClient):
             else:
                 params["username"] = username
 
-            response = self.jira.user_find_by_user_string(**params, start=0, limit=1)
+            response = self.jira.user_find_by_user_string(**params, start=0, limit=10)
             if not isinstance(response, list):
-                msg = f"Unexpected return value type from `jira.user_find_by_user_string`: {type(response)}"
+                msg = (
+                    "Unexpected return value type from "
+                    f"`jira.user_find_by_user_string`: {type(response)}"
+                )
                 logger.error(msg)
                 return None
 
-            search_norm = normalize_text(username)
-            for user in response:
-                if (
-                    normalize_text(user.get("displayName", "")) == search_norm
-                    or normalize_text(user.get("name", "")) == search_norm
-                    or normalize_text(user.get("emailAddress", "")) == search_norm
-                ):
-                    if self.config.is_cloud:
-                        if "accountId" in user:
-                            return user["accountId"]
-                    else:
-                        if "name" in user:
-                            logger.info(
-                                "Using 'name' for assignee field in Jira Data Center/Server"
-                            )
-                            return user["name"]
-                        elif "key" in user:
-                            logger.info(
-                                "Using 'key' as fallback for assignee name in Jira Data Center/Server"
-                            )
-                            return user["key"]
+            search_lower = username.lower()
+
+            def _exact(u: dict) -> bool:
+                return any(
+                    (u.get(k) or "").lower() == search_lower
+                    for k in ("name", "key", "emailAddress", "displayName")
+                )
+
+            exact = [u for u in response if _exact(u)]
+            if not exact:
+                return None
+            user = exact[0]  # take first exact match
+            if self.config.is_cloud:
+                if "accountId" in user:
+                    return user["accountId"]
+            else:
+                if "name" in user:
+                    return user["name"]
+                elif "key" in user:
+                    return user["key"]
             return None
         except Exception as e:
             logger.info(f"Error looking up user directly: {str(e)}")
@@ -219,7 +221,7 @@ class UsersMixin(JiraClient):
         """
         try:
             response = self.jira.user_find_by_user_string(
-                username=email, start=0, limit=1
+                username=email, start=0, limit=10
             )
             if not isinstance(response, list):
                 return None
@@ -261,22 +263,49 @@ class UsersMixin(JiraClient):
 
             if response.status_code == 200:
                 data = response.json()
-                for user in data.get("users", []):
-                    if self.config.is_cloud:
-                        if "accountId" in user:
-                            return user["accountId"]
-                    else:
-                        if "name" in user:
-                            logger.info(
-                                "Using 'name' for assignee field in Jira Data Center/Server"
-                            )
-                            return user["name"]
-                        elif "key" in user:
-                            logger.info(
-                                "Using 'key' as fallback for assignee name in Jira Data Center/Server"
-                            )
-                            return user["key"]
+                users = data.get("users", [])
+                search_lower = username.lower()
+
+                def _is_exact(u: dict) -> bool:
+                    return any(
+                        (u.get(k) or "").lower() == search_lower
+                        for k in ("name", "key", "emailAddress", "displayName")
+                    )
+
+                exact = [u for u in users if _is_exact(u)]
+                if not exact:
+                    if users:
+                        names = [
+                            u.get("name") or u.get("displayName", "?")
+                            for u in users
+                        ]
+                        msg = (
+                            f"No exact match for '{username}'; candidates: {names}"
+                        )
+                        raise ValueError(msg)
+                    return None
+                if len(exact) > 1:
+                    names = [
+                        u.get("name") or u.get("displayName", "?")
+                        for u in exact
+                    ]
+                    msg = (
+                        f"Ambiguous user '{username}'; "
+                        f"multiple exact matches: {names}"
+                    )
+                    raise ValueError(msg)
+                user = exact[0]
+                if self.config.is_cloud:
+                    if "accountId" in user:
+                        return user["accountId"]
+                else:
+                    if "name" in user:
+                        return user["name"]
+                    elif "key" in user:
+                        return user["key"]
             return None
+        except ValueError:
+            raise  # D20b: exact-match errors must surface to the caller
         except Exception as e:
             logger.info(f"Error looking up user by permissions: {str(e)}")
             return None
