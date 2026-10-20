@@ -652,6 +652,8 @@ class JiraIssue(ApiModel, TimestampMixin):
         if self.custom_fields:
             if self.requested_fields == "*all":
                 for internal_id, field_data_obj in self.custom_fields.items():
+                    if not isinstance(field_data_obj, dict):
+                        continue  # skip non-dict metadata (e.g., MCP internal lists)
                     processed_value = self._process_custom_field_value(
                         field_data_obj.get("value")
                     )
@@ -667,6 +669,8 @@ class JiraIssue(ApiModel, TimestampMixin):
                         and requested_key_or_name in self.custom_fields
                     ):
                         field_data_obj = self.custom_fields[requested_key_or_name]
+                        if not isinstance(field_data_obj, dict):
+                            continue  # skip non-dict metadata
                         output_value_obj = {
                             "value": self._process_custom_field_value(
                                 field_data_obj.get("value")
@@ -678,6 +682,8 @@ class JiraIssue(ApiModel, TimestampMixin):
                         found_by_id_or_name = True
                     else:
                         for internal_id, field_data_obj in self.custom_fields.items():
+                            if not isinstance(field_data_obj, dict):
+                                continue  # skip non-dict metadata
                             if (
                                 field_data_obj.get("name", "").lower()
                                 == requested_key_or_name.lower()

@@ -700,15 +700,11 @@ class IssuesMixin(
                             {"name": comp_name} for comp_name in valid_components
                         ]
 
-            # Resolve epic link aliases (epicKey, epic_link, etc.) before
-            # kwargs_copy so the alias is not double-processed.
+            # Resolve epic link aliases (epicKey, epic_link, etc.) before field processing.
             self._prepare_epic_link_fields(fields, kwargs)
 
-            # Make a copy of kwargs to preserve original values for two-step Epic creation
-            kwargs_copy = kwargs.copy()
-
             # Prepare epic fields if this is an epic
-            # This step now stores epic-specific fields in kwargs for post-creation update
+            # This step stores epic-specific fields in kwargs for post-creation update
             if self._is_epic_issue_type(issue_type):
                 self._prepare_epic_fields(fields, summary, kwargs)
 
@@ -718,6 +714,11 @@ class IssuesMixin(
             # Allow parent field for all issue types when explicitly provided
             elif "parent" in kwargs:
                 self._prepare_parent_fields(fields, kwargs)
+
+            # Take the copy AFTER all prepare calls so consumed aliases (epic_name, etc.)
+            # are not reported as unknown. __epic_* keys are already skipped by
+            # _process_additional_fields, so they don't need filtering here.
+            kwargs_copy = kwargs.copy()
 
             # Process **kwargs using the dynamic field map
             ignored_fields = self._process_additional_fields(fields, kwargs_copy)
@@ -757,7 +758,11 @@ class IssuesMixin(
                         f"Performing post-creation update for Epic {issue_key} with Epic-specific fields"
                     )
                     try:
-                        return self.update_epic_fields(issue_key, kwargs)
+                        epic_issue = self.update_epic_fields(issue_key, kwargs)
+                        epic_issue.custom_fields["ignored_fields"] = (
+                            _assignee_ignored + ignored_fields
+                        )
+                        return epic_issue
                     except Exception as update_error:
                         logger.error(
                             f"Error during post-creation update of Epic {issue_key}: {str(update_error)}"
@@ -1026,6 +1031,10 @@ class IssuesMixin(
             logger.error(
                 "Could not generate field map. Cannot process additional fields."
             )
+            # Report all kwargs as dropped (field schema unavailable)
+            for key in kwargs:
+                if not (key.startswith("__epic_") or key in ("parent", "assignee")):
+                    ignored.append({"field": key, "reason": "field schema unavailable"})
             return ignored
 
         # Process each kwarg
@@ -1186,6 +1195,7 @@ class IssuesMixin(
             update_fields = fields or {}
             attachments_result = None
             preserve_description_media = False
+            update_ignored: list[dict[str, str]] = []
 
             # Convert description from Markdown to Jira format if present
             if "description" in update_fields and isinstance(
@@ -1258,9 +1268,10 @@ class IssuesMixin(
                     update_fields["description"] = self._markdown_to_jira(value)
                 else:
                     # Process regular fields using _process_additional_fields
-                    # Create a temporary dict with just this field
                     field_kwargs = {key: value}
-                    self._process_additional_fields(update_fields, field_kwargs)
+                    update_ignored.extend(
+                        self._process_additional_fields(update_fields, field_kwargs)
+                    )
 
             # Update the issue fields (use v3 API on Cloud for ADF description)
             if update_fields:
@@ -1327,6 +1338,7 @@ class IssuesMixin(
             if attachments_result:
                 issue.custom_fields["attachment_results"] = attachments_result
 
+            issue.custom_fields["ignored_fields"] = update_ignored
             return issue
 
         except Exception as e:

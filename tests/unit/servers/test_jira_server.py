@@ -2491,7 +2491,7 @@ async def test_update_issue_return_fields_all(jira_client, mock_jira_fetcher):
 
 @pytest.mark.anyio
 async def test_update_issue_default_return_fields(jira_client, mock_jira_fetcher):
-    """Omitting return_fields uses the compact default (D20a: key,summary,status,assignee)."""
+    """Omitting return_fields uses the compact default (D20a)."""
     await jira_client.call_tool(
         "jira_update_issue",
         {

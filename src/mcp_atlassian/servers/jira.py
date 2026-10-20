@@ -1885,9 +1885,9 @@ async def create_issue(
         components=components_list,
         **extra_fields,
     )
-    result = issue.to_simplified_dict()
     _cf = getattr(issue, "custom_fields", None)
-    ignored_fields = _cf.get("ignored_fields", []) if isinstance(_cf, dict) else []
+    ignored_fields = _cf.pop("ignored_fields", []) if isinstance(_cf, dict) else []
+    result = issue.to_simplified_dict()
     return json.dumps(
         {
             "message": "Issue created successfully",
@@ -2190,8 +2190,8 @@ async def update_issue(
     if attachment_paths:
         all_updates["attachments"] = attachment_paths
 
-    # Reject status changes via additional_fields: status transitions require jira_transition_issue
-    if "status" in extra_fields:
+    # Reject status changes in either fields or additional_fields: use jira_transition_issue
+    if "status" in all_updates:
         raise ValueError(
             "Cannot set 'status' via update_issue. "
             "Use jira_transition_issue to change the issue status."
@@ -2201,16 +2201,16 @@ async def update_issue(
         issue = jira.update_issue(
             issue_key=issue_key, return_fields=return_fields_list, **all_updates
         )
+        _cf = getattr(issue, "custom_fields", None)
+        ignored_fields: list[dict] = (
+            _cf.pop("ignored_fields", []) if isinstance(_cf, dict) else []
+        )
         result = issue.to_simplified_dict()
         if (
             hasattr(issue, "custom_fields")
             and "attachment_results" in issue.custom_fields
         ):
             result["attachment_results"] = issue.custom_fields["attachment_results"]
-        _cf = getattr(issue, "custom_fields", None)
-        ignored_fields: list[dict] = (
-            _cf.get("ignored_fields", []) if isinstance(_cf, dict) else []
-        )
         return json.dumps(
             {
                 "message": "Issue updated successfully",
