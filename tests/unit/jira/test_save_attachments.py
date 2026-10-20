@@ -264,6 +264,23 @@ def test_available_listed_when_name_missing(fetcher, tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def test_issue_key_path_traversal_rejected(fetcher, tmp_path):
+    """Traversal characters in issue_key are rejected before any path is built."""
+    _issue(fetcher, "a.txt")
+    for bad_key in ("../../x", "IMPL-1/../..", "PWD", "-1", "NUL"):
+        with pytest.raises(ValueError, match="[Ii]nvalid|key"):
+            fetcher.save_issue_attachments(bad_key)
+
+
+def test_valid_issue_key_accepted(fetcher, tmp_path):
+    """Standard issue key format is accepted without error."""
+    _issue(fetcher, "a.txt")
+    # Should not raise for a valid key (may fail on download, which is fine)
+    result = fetcher.save_issue_attachments("IMPL-6110")
+    assert "issue_key" in result
+    assert result["issue_key"] == "IMPL-6110"
+
+
 def test_streaming_overflow_no_dest_no_temp(fetcher, tmp_path, monkeypatch):
     """Body exceeding max_bytes: no dest file, no orphaned temp file."""
     cap = 5

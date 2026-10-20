@@ -613,11 +613,17 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         Raises:
             ValueError: target_dir escapes the working directory or is the cwd root.
         """
+        _issue_key_re = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-\d+$")
+        if not _issue_key_re.match(issue_key):
+            msg = f"Invalid issue key: {issue_key!r}"
+            raise ValueError(msg)
+
         cwd = Path(os.getcwd()).resolve()
         if target_dir:
-            lexical = Path(os.path.abspath(target_dir))
+            lexical = Path(os.path.normpath(os.path.abspath(target_dir)))
         else:
-            lexical = cwd / DEFAULT_ATTACHMENTS_DIR / issue_key
+            # normpath resolves '..', preventing issue_key path traversal
+            lexical = Path(os.path.normpath(cwd / DEFAULT_ATTACHMENTS_DIR / issue_key))
 
         # Lexical containment: path must start with cwd (rejects external junctions).
         _lex_str = os.path.normcase(str(lexical))
