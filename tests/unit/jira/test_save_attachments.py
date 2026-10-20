@@ -380,5 +380,43 @@ def test_symlink_ancestor_escape_rejected(fetcher, tmp_path):
     link.symlink_to(escape_dir)
 
     _issue(fetcher, "a.txt")
-    with pytest.raises(ValueError, match="traversal|outside"):
+    with pytest.raises(ValueError, match="traversal|outside|Symlink"):
         fetcher.save_issue_attachments("IMPL-1", target_dir=str(link / "sub"))
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows junction test")
+def test_windows_junction_within_cwd_rejected(fetcher, tmp_path):
+    """Junction WITHIN cwd (pointing inside cwd) rejected by the lexical chain check.
+
+    Exercises the lexical-walk fix: validate_safe_path resolves the junction away
+    (the resolved target IS inside cwd), so without the lexical fix the path would be
+    accepted. With the lexical fix, the junction component is detected and rejected.
+    """
+    import subprocess
+    # Create a real subdir inside cwd — the junction will point to it
+    real_subdir = tmp_path / "real_subdir"
+    real_subdir.mkdir()
+    # Create a junction INSIDE cwd pointing to another dir inside cwd
+    junction = tmp_path / "junction_inside_cwd"
+
+    r = subprocess.run(
+        f'mklink /J "{junction}" "{real_subdir}"',
+        shell=True,
+        capture_output=True,
+        text=True,
+    )
+    if r.returncode != 0:
+        pytest.skip(f"mklink /J failed: {r.stderr}")
+
+    _issue(fetcher, "a.txt")
+    try:
+        # Saving INTO the junction directory should be rejected (reparse point in chain)
+        with pytest.raises(ValueError, match="Reparse|junction|traversal|Symlink"):
+            fetcher.save_issue_attachments(
+                "IMPL-1", target_dir=str(junction)
+            )
+    finally:
+        try:
+            junction.rmdir()
+        except OSError:
+            pass

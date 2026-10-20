@@ -226,15 +226,17 @@ def test_field_options_field_not_on_screen_strict(jira_fetcher: JiraFetcher):
 
 
 def test_every_listed_site_calls_raise_if_strict():
-    """AST scan: each of the 14 documented swallow sites calls raise_if_strict."""
+    """AST scan: every swallowing except handler at each site calls raise_if_strict.
+
+    boards.get_all_agile_boards and sprints.get_all_sprints_from_board each have two
+    handlers (HTTPError + Exception); both must be guarded.
+    """
     import ast
     import inspect
 
     from mcp_atlassian.jira import boards, fields, projects, sprints
     from mcp_atlassian.jira import field_options as field_options_mod
 
-    # (module, function_name): every except handler in that function must call
-    # raise_if_strict (or at least one must — some methods have multiple handlers).
     sites: list[tuple[object, str]] = [
         (projects, "get_all_projects"),
         (projects, "get_project_components"),
@@ -250,23 +252,27 @@ def test_every_listed_site_calls_raise_if_strict():
         (fields, "search_fields"),
     ]
 
-    def _has_raise_if_strict(node: ast.AST) -> bool:
-        """True if any ExceptHandler in *node* calls raise_if_strict."""
-        for exc_handler in ast.walk(node):
-            if not isinstance(exc_handler, ast.ExceptHandler):
-                continue
-            body_mod = ast.Module(body=exc_handler.body, type_ignores=[])
-            for call_node in ast.walk(body_mod):
-                if (
-                    isinstance(call_node, ast.Call)
-                    and isinstance(call_node.func, ast.Name)
-                    and call_node.func.id == "raise_if_strict"
-                ):
-                    return True
+    def _handler_has_raise_if_strict(handler: ast.ExceptHandler) -> bool:
+        """True if this individual handler body calls raise_if_strict."""
+        body_mod = ast.Module(body=handler.body, type_ignores=[])
+        for call_node in ast.walk(body_mod):
+            if (
+                isinstance(call_node, ast.Call)
+                and isinstance(call_node.func, ast.Name)
+                and call_node.func.id == "raise_if_strict"
+            ):
+                return True
         return False
 
+    def _collect_handlers(node: ast.AST) -> list[ast.ExceptHandler]:
+        """Return all ExceptHandlers inside the function (not nested functions)."""
+        handlers = []
+        for child in ast.walk(node):
+            if isinstance(child, ast.ExceptHandler):
+                handlers.append(child)
+        return handlers
+
     def _find_func(tree: ast.Module, name: str) -> ast.FunctionDef | None:
-        """Find a function/method definition by name anywhere in *tree*."""
         for node in ast.walk(tree):
             if isinstance(node, ast.FunctionDef) and node.name == name:
                 return node
@@ -279,9 +285,25 @@ def test_every_listed_site_calls_raise_if_strict():
         func_node = _find_func(tree, fn_name)
         if func_node is None:
             failures.append(f"{mod.__name__}.{fn_name}: function not found")
-        elif not _has_raise_if_strict(func_node):
-            failures.append(
-                f"{mod.__name__}.{fn_name}: no raise_if_strict in except blocks"
+            continue
+        handlers = _collect_handlers(func_node)
+        # Filter to handlers that have a return statement (the "swallow" handlers)
+        swallow_handlers = [
+            h for h in handlers
+            if any(
+                isinstance(n, ast.Return)
+                for n in ast.walk(ast.Module(body=h.body, type_ignores=[]))
             )
+        ]
+        if not swallow_handlers:
+            failures.append(
+                f"{mod.__name__}.{fn_name}: no swallowing except handlers found"
+            )
+            continue
+        for idx, handler in enumerate(swallow_handlers):
+            if not _handler_has_raise_if_strict(handler):
+                failures.append(
+                    f"{mod.__name__}.{fn_name}: handler #{idx+1} lacks raise_if_strict"
+                )
 
     assert not failures, "Sites missing raise_if_strict:\n" + "\n".join(failures)

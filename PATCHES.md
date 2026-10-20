@@ -236,6 +236,7 @@ Patch 6 made set-but-empty fail-safe, but any other unrecognised value (an unexp
 ## Patch 12 — D16: Surface read-tool errors instead of empty results
 
 **Linear:** D16 (2.3.0 plan item)
+**Commits:** `7905819` (implementation), `87e7864` (test gaps), `2c3ac18` (pre-Task-10 per-handler AST guard)
 **Files changed:**
 - `src/mcp_atlassian/utils/strict.py` (new) — `_STRICT_READS` ContextVar, `strict_reads()` context manager, `raise_if_strict(exc)` helper
 - `src/mcp_atlassian/servers/error_handling.py` — wrap read-tagged tools in `strict_reads()` before `handle_tool_errors`
@@ -266,6 +267,7 @@ Agents could not distinguish "nothing found" from "the call failed" — 14 mixin
 ## Patch 13 — D17: Compact components and projects by default
 
 **Linear:** D17 (2.3.0 plan item)
+**Commit:** `3081956`
 **Files changed:**
 - `src/mcp_atlassian/utils/compact.py` (new) — `compact_components`, `compact_projects` pure helpers
 - `src/mcp_atlassian/servers/jira.py` — `get_project_components` and `get_all_projects` gain `verbose: bool = False`; compact applied after existing uppercase/filter loops
@@ -285,6 +287,7 @@ Agents could not distinguish "nothing found" from "the call failed" — 14 mixin
 ## Patch 15 — D20a: Report ignored fields and reject status in update
 
 **Linear:** D20a (2.3.0 plan item)
+**Commits:** `d398995` (implementation), `030104d` (fix — wiring + status guard)
 **Files changed:**
 - `src/mcp_atlassian/jira/issues.py` — `_process_additional_fields` returns `list[dict]` of ignored fields; reports unknown fields and unformattable values; `create_issue` stores ignored_fields + assignee failures in `custom_fields`
 - `src/mcp_atlassian/servers/jira.py` — `create_issue` and `update_issue` responses gain `ignored_fields` (always present, empty list when nothing was ignored); `update_issue` rejects `status` key in `additional_fields`; `return_fields` default changed from `"*all"` to `"key,summary,status,assignee"`
@@ -305,6 +308,7 @@ Previously, `additional_fields` that couldn't be resolved (unknown fields, forma
 ## Patch 16 — D20b: Exact user resolution, dict assignee on create
 
 **Linear:** D20b (2.3.0 plan item)
+**Commits:** `dcdcc04` (implementation), `2c3ac18` (fix — multiple-match ambiguity + dict assignee identifier)
 **Files changed:**
 - `src/mcp_atlassian/jira/users.py` — `_lookup_user_directly`: limit raised to 10, picks exact match (case-insensitive name/key/email/displayName); `_lookup_user_by_permissions`: exact match required, raises ValueError naming candidates when no or multiple exact matches; `_resolve_server_dc_user_params`: limit raised to 10; `except ValueError: raise` added to let exact-match errors propagate
 - `src/mcp_atlassian/jira/issues.py` — `create_issue`: JSON-object assignee string parsed and forwarded as-is (bypasses lookup), same as `assign_issue`/`update_issue`
@@ -325,6 +329,7 @@ A user string that matches several people must not silently pick one (Review Foc
 ## Patch 17 — D21: DC-safe transition fields, trimmed reply
 
 **Linear:** D21 (2.3.0 plan item)
+**Commits:** `492d725` (implementation), `2c3ac18` (fix — option-field whitelist, text fields pass-through)
 **Files changed:**
 - `src/mcp_atlassian/jira/transitions.py` — `_sanitize_transition_fields`: DC assignee → `{name: ...}` (no lookup); Cloud keeps `_get_account_id`; plain string values wrapped as `{name: value}` for option-like fields; `transition_issue` re-fetches with `fields="key,summary,status,assignee"` and `comment_limit=0`
 - `tests/unit/jira/test_transitions.py` — 4 new D21 tests; 2 existing `get_issue` assertions updated for new compact call signature
@@ -342,24 +347,32 @@ On Server/DC, transition assignee fields must use `{"name": ...}` not `accountId
 ## Patch 14 — D15: jira_save_attachments
 
 **Linear:** D15 (2.3.0 plan item)
+**Commits:** `5815851` (initial), `de15b94` (security hardening r2), `166b1ce` (security hardening r3), `2c3ac18` (pre-Task-10 batch — lexical chain check)
 **Files changed:**
-- `src/mcp_atlassian/jira/attachments.py` — new helpers (`_safe_filename`, `_unique_path`, `_stream_to_path`) and `save_issue_attachments` mixin; new constants and `_UNSAFE_FILENAME_CHARS` / `_WIN_RESERVED` regexes
+- `src/mcp_atlassian/jira/attachments.py` — new helpers (`_safe_filename`, `_unique_path`, `_stream_to_path`, `_normalise_started`, `_check_no_symlinks_in_chain`, `_check_dir_safe`, `_publish_no_overwrite`) and `save_issue_attachments` mixin
 - `src/mcp_atlassian/servers/jira.py` — new `save_attachments` tool with `ToolError` for path violations; tagged `read`, no write meta
-- `tests/unit/jira/test_save_attachments.py` (new) — 14 tests (7 ported from spike + 7 hardening)
+- `tests/unit/jira/test_save_attachments.py` (new) — 20+ tests
 
-**Rationale:**
-`jira_download_attachments` base64-encodes every attachment into context (up to 50 MB each). The new tool streams files to disk and returns only a compact manifest. Hardening beyond the spike: `.part` → atomic `os.replace`, HTTP reason in `failed[].error`, per-file size cap (default 50 MB, overridable via `JIRA_SAVE_ATTACHMENTS_MAX_BYTES`), Windows reserved device name handling, path-length cap (240 chars), `available` list when a requested filename is missing, `ToolError` for path violations.
+**Publish mechanism:** On success, `_stream_to_path` calls `_publish_no_overwrite(tmp, dest)`: on Windows `os.rename(tmp, dest)` (raises `FileExistsError` on collision); on POSIX `os.link(tmp, dest)` then `os.unlink(tmp)` (atomic, non-overwriting). On collision, a new unique name is chosen and retried up to 10 times.
+
+**Temp-file ownership:** `tempfile.mkstemp` returns an open fd; `(st_dev, st_ino)` are recorded before the fd is transferred to `os.fdopen`. The `finally` block compares `lstat` on the path against the recorded inode before unlinking — if they don't match, the temp file is NOT deleted (another process owns it).
+
+**Symlink/junction chain check:** `_check_no_symlinks_in_chain(cwd, lexical_target)` walks the LEXICAL (unresolved) path component-by-component from `cwd`, calling `os.lstat` on each component. Symlinks are rejected via `os.path.islink`; Windows reparse points (junctions) are rejected via `st.st_file_attributes & 0x400`. This check runs BEFORE `validate_safe_path` resolves away the symlinks, and again inside `_stream_to_path` before the temp file is created and before publish. `save_issue_attachments` now keeps the lexical target and passes it to `_stream_to_path`.
+
+**Residual path-swap race:** Between the second chain check (before temp creation) and the actual write, an ancestor directory could be swapped for a symlink by a local attacker. Full handle-anchored writes are out of scope for this tool.
 
 **Re-applying on upstream upgrade:**
-1. Ensure the helpers and `_WIN_RESERVED` regex survive upstream changes to `attachments.py`.
-2. Verify `save_attachments` tool is placed before `download_attachments` in `servers/jira.py`.
-3. Run `uv run pytest tests/unit/jira/test_save_attachments.py tests/unit/servers/test_jira_write_meta.py`.
+1. Ensure `_check_no_symlinks_in_chain` uses the LEXICAL path (not resolved).
+2. Ensure `save_issue_attachments` passes the unresolved `lexical` path to `_stream_to_path`.
+3. Check `_publish_no_overwrite` — Windows: `os.rename`; POSIX: `os.link` + `os.unlink`.
+4. Run `uv run pytest tests/unit/jira/test_save_attachments.py tests/unit/servers/test_jira_write_meta.py`.
 
 ---
 
 ## Patch 19 — D22: Send worklog time as Jira string, validate input
 
 **Linear:** D22 (2.3.0 plan item)
+**Commits:** `7c2a72d` (implementation), `2c3ac18` (fix — milliseconds preservation, exact started format)
 **Files changed:**
 - `src/mcp_atlassian/jira/worklog.py` — `_parse_time_spent` validates and returns the string; `add_worklog` sends `timeSpent` as string (not `timeSpentSeconds`); `_normalise_started` helper normalises ISO dates to Jira's `yyyy-MM-dd'T'HH:mm:ss.SSSZ` format
 - `tests/unit/jira/test_worklog.py` — 5 new D22 tests; 8 existing tests updated

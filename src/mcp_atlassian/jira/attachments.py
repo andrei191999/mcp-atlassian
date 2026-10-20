@@ -92,7 +92,7 @@ def _check_no_symlinks_in_chain(cwd: Path, target: Path) -> None:
     by Path.resolve() are still caught at both checkpoints.
     On Windows, also rejects reparse points (FILE_ATTRIBUTE_REPARSE_POINT = 0x400).
     """
-    # Work on the unresolved path so we catch in-cwd symlinks before realpath erases them
+    # Walk the unresolved path — realpath would erase in-cwd symlinks before we inspect
     try:
         rel = target.relative_to(cwd)
     except ValueError:
@@ -616,10 +616,19 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         """
         cwd = Path(os.getcwd()).resolve()
         if target_dir:
-            target = validate_safe_path(os.path.abspath(target_dir))
+            lexical = Path(os.path.abspath(target_dir))
         else:
-            target = validate_safe_path(cwd / DEFAULT_ATTACHMENTS_DIR / issue_key)
-        if target == cwd:
+            lexical = cwd / DEFAULT_ATTACHMENTS_DIR / issue_key
+
+        # Symlink/junction chain check on the LEXICAL (unresolved) path,
+        # before validate_safe_path resolves symlinks away.
+        _check_no_symlinks_in_chain(cwd, lexical)
+
+        # Containment and traversal check; raises ValueError if outside cwd.
+        validate_safe_path(lexical)
+
+        target = lexical  # keep unresolved; _stream_to_path re-checks at write time
+        if target.resolve() == cwd:
             raise ValueError(
                 "Refusing to save into the working-directory root; use a subdirectory"
             )
