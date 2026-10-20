@@ -260,3 +260,22 @@ Agents could not distinguish "nothing found" from "the call failed" — 14 mixin
 3. Grep `return \[\]` near `except Exception` in `projects.py`, `boards.py`, `sprints.py`, `field_options.py`, `fields.py` — each matching site must have `raise_if_strict(e)` before the `return`.
 4. The AST guard test (`test_every_listed_site_calls_raise_if_strict`) will catch regressions.
 5. Run `uv run pytest tests/unit/utils/test_strict.py tests/unit/jira/test_strict_reads.py tests/unit/servers/test_strict_read_tools.py`.
+
+---
+
+## Patch 13 — D17: Compact components and projects by default
+
+**Linear:** D17 (2.3.0 plan item)
+**Files changed:**
+- `src/mcp_atlassian/utils/compact.py` (new) — `compact_components`, `compact_projects` pure helpers
+- `src/mcp_atlassian/servers/jira.py` — `get_project_components` and `get_all_projects` gain `verbose: bool = False`; compact applied after existing uppercase/filter loops
+- `tests/unit/utils/test_compact.py` (new) — 11 unit tests for compact helpers
+- `tests/unit/servers/test_compact_tools.py` (new) — 4 server-level tests (default compact, verbose raw)
+
+**Rationale:**
+`get_project_components(BTX)` returns 87,621 chars (~22k tokens); compact reduces to ~5,800 (93% savings). `get_all_projects` reduces from 48,709 to ~14,500 chars (70%). Default is compact; `verbose=True` returns the full Jira objects unchanged.
+
+**Re-applying on upstream upgrade:**
+1. Ensure `src/mcp_atlassian/utils/compact.py` exists.
+2. In `servers/jira.py`: verify `compact_components` and `compact_projects` are applied after the existing uppercase/filter loops when `verbose=False`.
+3. Run `uv run pytest tests/unit/utils/test_compact.py tests/unit/servers/test_compact_tools.py`.

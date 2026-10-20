@@ -3193,10 +3193,21 @@ async def get_project_components(
             pattern=PROJECT_KEY_PATTERN,
         ),
     ],
+    verbose: Annotated[
+        bool,
+        Field(
+            description="Return the full Jira objects instead of the compact shape",
+            default=False,
+        ),
+    ] = False,
 ) -> str:
     """Get all components for a specific Jira project."""
+    from mcp_atlassian.utils.compact import compact_components
+
     jira = await get_jira_fetcher(ctx)
     components = jira.get_project_components(project_key)
+    if not verbose:
+        components = compact_components(components)
     return json.dumps(components, indent=2, ensure_ascii=False)
 
 
@@ -3210,6 +3221,13 @@ async def get_all_projects(
         bool,
         Field(
             description="Whether to include archived projects in the results",
+            default=False,
+        ),
+    ] = False,
+    verbose: Annotated[
+        bool,
+        Field(
+            description="Return the full Jira objects instead of the compact shape",
             default=False,
         ),
     ] = False,
@@ -3264,6 +3282,11 @@ async def get_all_projects(
             for project in projects
             if project.get("key") in allowed_project_keys
         ]
+
+    if not verbose:
+        from mcp_atlassian.utils.compact import compact_projects
+
+        projects = compact_projects(projects)
 
     return json.dumps(projects, indent=2, ensure_ascii=False)
 
