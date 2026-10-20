@@ -385,6 +385,42 @@ def test_symlink_ancestor_escape_rejected(fetcher, tmp_path):
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows junction test")
+def test_windows_external_junction_pointing_into_cwd_rejected(fetcher, tmp_path):
+    """Absolute junction OUTSIDE cwd pointing INTO cwd is rejected (lexical check).
+
+    Without the fix (resolving fallback), validate_safe_path resolves the junction
+    to a path inside cwd and accepts it. With the fix (lexical containment check),
+    the junction's absolute location is outside cwd, so it is rejected before resolution.
+    """
+    import subprocess
+    real_subdir = tmp_path / "real_subdir"
+    real_subdir.mkdir()
+    # Junction is outside cwd (in tmp_path.parent) but points inside cwd
+    external_junction = tmp_path.parent / "ext_junc_to_inside"
+
+    r = subprocess.run(
+        f'mklink /J "{external_junction}" "{real_subdir}"',
+        shell=True,
+        capture_output=True,
+        text=True,
+    )
+    if r.returncode != 0:
+        pytest.skip(f"mklink /J failed: {r.stderr}")
+
+    _issue(fetcher, "a.txt")
+    try:
+        with pytest.raises(ValueError, match="traversal|lexically"):
+            fetcher.save_issue_attachments(
+                "IMPL-1", target_dir=str(external_junction)
+            )
+    finally:
+        try:
+            external_junction.rmdir()
+        except OSError:
+            pass
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows junction test")
 def test_windows_junction_within_cwd_rejected(fetcher, tmp_path):
     """Junction WITHIN cwd (pointing inside cwd) rejected by the lexical chain check.
 

@@ -88,20 +88,19 @@ def _safe_filename(name: str, target_dir: Path) -> str:
 def _check_no_symlinks_in_chain(cwd: Path, target: Path) -> None:
     """Raise ValueError if any LEXICAL component from *cwd* to *target* is a symlink.
 
-    Walks the unresolved path so that symlinks that have been resolved away
-    by Path.resolve() are still caught at both checkpoints.
+    Walks the unresolved path so that symlinks resolved away by Path.resolve()
+    are still caught.  The caller is responsible for ensuring *target* is
+    lexically within *cwd* (via the normcase containment check) BEFORE calling
+    this helper; if it is not, we return without checking.
     On Windows, also rejects reparse points (FILE_ATTRIBUTE_REPARSE_POINT = 0x400).
     """
     # Walk the unresolved path — realpath would erase in-cwd symlinks before we inspect
     try:
         rel = target.relative_to(cwd)
     except ValueError:
-        # target is not a lexical sub-path of cwd; build the chain from cwd anyway
-        # using the absolute path without resolving
-        try:
-            rel = target.resolve().relative_to(cwd.resolve())
-        except ValueError:
-            return
+        # target is not lexically under cwd — lexical containment check should have
+        # rejected it already; nothing to walk here.
+        return
     current = cwd
     for part in rel.parts:
         current = current / part
@@ -620,11 +619,18 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         else:
             lexical = cwd / DEFAULT_ATTACHMENTS_DIR / issue_key
 
+        # Lexical containment: path must start with cwd (rejects external junctions).
+        _lex_str = os.path.normcase(str(lexical))
+        _cwd_str = os.path.normcase(str(cwd))
+        if not _lex_str.startswith(_cwd_str + os.sep):
+            msg = f"Path traversal: {lexical} is not lexically within {cwd}"
+            raise ValueError(msg)
+
         # Symlink/junction chain check on the LEXICAL (unresolved) path,
         # before validate_safe_path resolves symlinks away.
         _check_no_symlinks_in_chain(cwd, lexical)
 
-        # Containment and traversal check; raises ValueError if outside cwd.
+        # Containment and traversal check via resolve; raises ValueError if outside cwd.
         validate_safe_path(lexical)
 
         target = lexical  # keep unresolved; _stream_to_path re-checks at write time
