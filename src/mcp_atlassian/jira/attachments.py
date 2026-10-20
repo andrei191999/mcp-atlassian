@@ -86,15 +86,22 @@ def _safe_filename(name: str, target_dir: Path) -> str:
 
 
 def _check_no_symlinks_in_chain(cwd: Path, target: Path) -> None:
-    """Raise ValueError if any path component from *cwd* to *target* is a symlink.
+    """Raise ValueError if any LEXICAL component from *cwd* to *target* is a symlink.
 
+    Walks the unresolved path so that symlinks that have been resolved away
+    by Path.resolve() are still caught at both checkpoints.
     On Windows, also rejects reparse points (FILE_ATTRIBUTE_REPARSE_POINT = 0x400).
     """
-    # Walk the relative parts from cwd down to target
+    # Work on the unresolved path so we catch in-cwd symlinks before realpath erases them
     try:
         rel = target.relative_to(cwd)
     except ValueError:
-        return  # already outside cwd; the caller already rejected this
+        # target is not a lexical sub-path of cwd; build the chain from cwd anyway
+        # using the absolute path without resolving
+        try:
+            rel = target.resolve().relative_to(cwd.resolve())
+        except ValueError:
+            return
     current = cwd
     for part in rel.parts:
         current = current / part
@@ -129,8 +136,8 @@ def _check_dir_safe(directory: Path, cwd: Path) -> None:
     if not str(resolved).startswith(str(cwd) + os.sep):
         msg = f"Path traversal detected: {directory} resolves outside {cwd}"
         raise ValueError(msg)
-    # Walk components from cwd to directory; reject symlinks / reparse points.
-    _check_no_symlinks_in_chain(cwd, resolved)
+    # Walk the LEXICAL path first (before resolving) so in-cwd symlinks are caught.
+    _check_no_symlinks_in_chain(cwd, directory)
 
 
 def _publish_no_overwrite(tmp: str, dest: Path) -> None:

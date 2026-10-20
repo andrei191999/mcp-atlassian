@@ -192,7 +192,16 @@ class UsersMixin(JiraClient):
             exact = [u for u in response if _exact(u)]
             if not exact:
                 return None
-            user = exact[0]  # take first exact match
+            if len(exact) > 1:
+                names = [
+                    u.get("name") or u.get("displayName", "?") for u in exact
+                ]
+                msg = (
+                    f"Ambiguous user '{username}'; "
+                    f"multiple exact matches: {names}"
+                )
+                raise ValueError(msg)
+            user = exact[0]
             if self.config.is_cloud:
                 if "accountId" in user:
                     return user["accountId"]
@@ -202,6 +211,8 @@ class UsersMixin(JiraClient):
                 elif "key" in user:
                     return user["key"]
             return None
+        except ValueError:
+            raise  # D20b: exact-match ambiguity errors must propagate
         except Exception as e:
             logger.info(f"Error looking up user directly: {str(e)}")
             return None

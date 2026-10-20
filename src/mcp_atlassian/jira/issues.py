@@ -691,6 +691,14 @@ class IssuesMixin(
                         pass
                 if _assignee_dict is not None:
                     fields["assignee"] = _assignee_dict
+                    # D20b fix: extract identifier for the post-create assign_issue call
+                    # (DC may ignore the assignee on create; the dedicated call is the
+                    # safety net — same as the lookup path)
+                    assignee_identifier = (
+                        _assignee_dict.get("accountId")
+                        or _assignee_dict.get("name")
+                        or _assignee_dict.get("key")
+                    )
                 else:
                     try:
                         assignee_identifier = self._get_account_id(assignee)

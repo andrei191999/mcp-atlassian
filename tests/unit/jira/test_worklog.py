@@ -564,7 +564,7 @@ class TestWorklogMixin:
 
         call_data = worklog_mixin.jira.post.call_args[1]["data"]
         started_sent = call_data.get("started", "")
-        # Jira expects +HHMM format (not +HH:MM)
-        assert "+0300" in started_sent or "T09:00" in started_sent, (
-            f"Expected normalised started; got {started_sent}"
+        # D22: Jira format is yyyy-MM-ddTHH:mm:ss.SSS±HHMM
+        assert started_sent == "2026-10-20T09:00:00.000+0300", (
+            f"Expected exact Jira-format started; got {started_sent!r}"
         )

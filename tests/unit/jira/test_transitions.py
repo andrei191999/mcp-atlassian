@@ -687,11 +687,21 @@ class TestTransitionsMixin:
         assert result["assignee"] == {"accountId": "acc-123"}
 
     def test_sanitize_formats_resolution(self, transitions_mixin: TransitionsMixin):
-        """Resolution string value becomes {name: value} via write formatter."""
+        """Resolution string value becomes {name: value}."""
         result = transitions_mixin._sanitize_transition_fields(
             {"resolution": "Done"}
         )
         assert result["resolution"] == {"name": "Done"}
+
+    def test_sanitize_text_field_passes_through(
+        self, transitions_mixin: TransitionsMixin
+    ):
+        """D21: text fields (summary, description, etc.) are NOT wrapped."""
+        result = transitions_mixin._sanitize_transition_fields(
+            {"summary": "Done", "description": "Some text"}
+        )
+        assert result["summary"] == "Done", "summary must not be wrapped"
+        assert result["description"] == "Some text", "description must not be wrapped"
 
     def test_transition_reply_trimmed(self, transitions_mixin: TransitionsMixin):
         """Transition reply has no description and no comments (trimmed re-fetch)."""

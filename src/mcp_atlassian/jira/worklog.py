@@ -29,7 +29,8 @@ def _normalise_started(started: str) -> str:
         abs_offset = abs(offset_seconds)
         hh, mm = divmod(abs_offset // 60, 60)
         offset_str = f"{sign}{hh:02d}{mm:02d}"
-        return dt.strftime(f"%Y-%m-%dT%H:%M:%S.000{offset_str}")
+        ms = dt.microsecond // 1000
+        return dt.strftime(f"%Y-%m-%dT%H:%M:%S.{ms:03d}{offset_str}")
     except Exception:  # noqa: BLE001
         return started  # return as-is if parsing fails
 

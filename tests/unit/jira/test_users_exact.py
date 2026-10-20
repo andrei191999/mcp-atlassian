@@ -113,3 +113,24 @@ async def test_create_issue_assignee_dict_string(monkeypatch, jira_fetcher):
     )
     # No user lookup should have been made
     jira_fetcher.jira.user_find_by_user_string.assert_not_called()
+
+    # D20b fix 2: post-create assignment must be called with the dict identifier
+    # (DC may ignore the assignee on create; assign_issue is the safety net)
+    # jira.assign_issue should have been called with "jdoe" (from {"name":"jdoe"})
+    jira_fetcher.jira.assign_issue.assert_called_once()
+    assign_args = jira_fetcher.jira.assign_issue.call_args
+    assert assign_args[0][0] == "TEST-1"  # issue_key
+    assert assign_args[0][1] in ("jdoe", {"name": "jdoe"})  # identifier
+
+
+def test_direct_lookup_multiple_exact_raises(jira_fetcher: JiraFetcher):
+    """D20b fix 1: multiple exact matches in _lookup_user_directly → ValueError."""
+    _dc_config(jira_fetcher)
+    # Both users have the same displayName → ambiguous
+    jira_fetcher.jira.user_find_by_user_string.return_value = [
+        _user("alice1", "alice", "acc-1"),
+        _user("alice2", "alice", "acc-2"),
+    ]
+
+    with pytest.raises(ValueError, match="alice1|alice2|Ambiguous"):
+        jira_fetcher._lookup_user_directly("alice")

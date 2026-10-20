@@ -12,6 +12,10 @@ from .protocols import IssueOperationsProto, UsersOperationsProto
 
 logger = logging.getLogger("mcp-jira")
 
+# Only these fields accept a plain string wrapped as {name: ...} in transition payloads.
+# All other string values (text fields like summary/description) are passed through as-is.
+_TRANSITION_OPTION_FIELDS = frozenset({"resolution", "priority"})
+
 
 class TransitionsMixin(JiraClient, IssueOperationsProto, UsersOperationsProto):
     """Mixin for Jira transition operations."""
@@ -365,9 +369,9 @@ class TransitionsMixin(JiraClient, IssueOperationsProto, UsersOperationsProto):
                             f"Could not resolve assignee '{value}': {str(e)}"
                         )
                         continue
-            elif isinstance(value, str) and key not in ("comment",):
-                # D21: plain string values are wrapped as {name: value} for Jira
-                # option/resolution/priority-like fields. Pass-through dicts unchanged.
+            elif isinstance(value, str) and key in _TRANSITION_OPTION_FIELDS:
+                # D21: wrap known option-type fields as {name: value} for Jira API.
+                # Other string values (summary, description, etc.) pass through.
                 sanitized_fields[key] = {"name": value}
             else:
                 sanitized_fields[key] = value
