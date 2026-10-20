@@ -218,6 +218,7 @@ Patch 6 made set-but-empty fail-safe, but any other unrecognised value (an unexp
 ## Patch 11 — D19: get_field_options accepts an issue type ID
 
 **Linear:** D19 (2.3.0 plan item)
+**Commit:** `21d7acf`
 **Files changed:**
 - `src/mcp_atlassian/jira/field_options.py` — match issue type by ID string in addition to name (L189)
 - `src/mcp_atlassian/servers/jira.py` — update `field_id` and `issue_type` parameter descriptions
@@ -229,3 +230,33 @@ Patch 6 made set-but-empty fail-safe, but any other unrecognised value (an unexp
 **Re-applying on upstream upgrade:**
 1. Check `_get_field_options_server` in `jira/field_options.py` around the `issue_type_id` resolution loop — ensure the `or str(it.get("id", "")) == issue_type` clause is present.
 2. Run `uv run pytest tests/unit/jira/test_field_options.py`.
+
+---
+
+## Patch 12 — D16: Surface read-tool errors instead of empty results
+
+**Linear:** D16 (2.3.0 plan item)
+**Files changed:**
+- `src/mcp_atlassian/utils/strict.py` (new) — `_STRICT_READS` ContextVar, `strict_reads()` context manager, `raise_if_strict(exc)` helper
+- `src/mcp_atlassian/servers/error_handling.py` — wrap read-tagged tools in `strict_reads()` before `handle_tool_errors`
+- `src/mcp_atlassian/utils/decorators.py` — improved HTTPError message (status + body snippet when message is empty)
+- `src/mcp_atlassian/jira/projects.py` — `raise_if_strict(e)` before each swallowing `return` in 7 methods
+- `src/mcp_atlassian/jira/boards.py` — `raise_if_strict(e)` in both except blocks of `get_all_agile_boards`; guard `e.response` before access
+- `src/mcp_atlassian/jira/sprints.py` — `raise_if_strict(e)` in both except blocks of `get_all_sprints_from_board`; guard `e.response` before access
+- `src/mcp_atlassian/jira/field_options.py` — `raise_if_strict(e)` in backend except; strict `ValueError` for "issue type not found" and "field not on screen"
+- `src/mcp_atlassian/jira/fields.py` — `raise_if_strict(e)` in `get_fields` and `search_fields` except blocks
+- `src/mcp_atlassian/servers/jira.py` — `get_issue` include blocks now record `include_errors[name]=str(e)` instead of silently returning the neutral default; D19 E501 fix
+- `tests/unit/utils/test_strict.py` (new) — 3 tests for `strict_reads` / `raise_if_strict`
+- `tests/unit/jira/test_strict_reads.py` (new) — 14 parametrized mixin-site tests + 2 field_options ValueError tests + AST guard
+- `tests/unit/servers/test_strict_read_tools.py` (new) — 4 server-level tests
+- `tests/unit/utils/test_decorators.py` (additive) — HTTPError empty-message test
+
+**Rationale:**
+Agents could not distinguish "nothing found" from "the call failed" — 14 mixin sites swallowed exceptions and returned `[]`/empty with `isError=false`. The fix is opt-in via a ContextVar (`_STRICT_READS`): read tools wrap their fetcher call in `strict_reads()`, causing `raise_if_strict(e)` at each swallow site to re-raise, which `handle_tool_errors` converts to `isError=true` with the real reason. Write tools remain unaffected (soft fallbacks preserved). `get_issue` enrichment failures are now reported in `include_errors` rather than silently dropped.
+
+**Re-applying on upstream upgrade:**
+1. Ensure `src/mcp_atlassian/utils/strict.py` exists.
+2. In `error_handling.py`: verify `_wrap_with_strict_reads` is applied in both `tool()` call sites.
+3. Grep `return \[\]` near `except Exception` in `projects.py`, `boards.py`, `sprints.py`, `field_options.py`, `fields.py` — each matching site must have `raise_if_strict(e)` before the `return`.
+4. The AST guard test (`test_every_listed_site_calls_raise_if_strict`) will catch regressions.
+5. Run `uv run pytest tests/unit/utils/test_strict.py tests/unit/jira/test_strict_reads.py tests/unit/servers/test_strict_read_tools.py`.

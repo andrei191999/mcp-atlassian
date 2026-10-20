@@ -6,6 +6,7 @@ from typing import Any
 from ..models import JiraProject
 from ..models.jira.search import JiraSearchResult
 from ..models.jira.version import JiraVersion
+from ..utils.strict import raise_if_strict
 from .client import JiraClient
 from .protocols import SearchOperationsProto
 
@@ -45,6 +46,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             ]
 
         except Exception as e:
+            raise_if_strict(e)
             logger.error(f"Error getting all projects: {str(e)}")
             return []
 
@@ -181,6 +183,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             return components if isinstance(components, list) else []
 
         except Exception as e:
+            raise_if_strict(e)
             logger.error(
                 f"Error getting components for project {project_key}: {str(e)}"
             )
@@ -206,6 +209,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
                 versions.append(ver.to_simplified_dict())
             return versions
         except Exception as e:
+            raise_if_strict(e)
             logger.error(f"Error getting versions for project {project_key}: {str(e)}")
             return []
 
@@ -369,6 +373,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             return issue_types
 
         except Exception as e:
+            raise_if_strict(e)
             logger.error(
                 f"Error getting issue types for project {project_key}: {str(e)}"
             )
@@ -438,6 +443,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
 
             return fields
         except Exception as e:
+            raise_if_strict(e)
             logger.error(
                 f"Error getting create fields for {project_key}/{issue_type_id}: {e}"
             )
@@ -509,6 +515,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             return list(merged.values())
 
         except Exception as e:
+            raise_if_strict(e)
             logger.error(f"Error getting fields for project {project_key}: {str(e)}")
             return []
 
@@ -565,6 +572,7 @@ class ProjectsMixin(JiraClient, SearchOperationsProto):
             return self.search_issues(jql, start=start, limit=limit)
 
         except Exception as e:
+            raise_if_strict(e)
             logger.error(f"Error getting issues for project {project_key}: {str(e)}")
             return JiraSearchResult(issues=[], total=0)
 

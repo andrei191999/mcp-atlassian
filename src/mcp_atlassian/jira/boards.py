@@ -6,6 +6,7 @@ from typing import Any
 import requests
 
 from ..models.jira import JiraBoard
+from ..utils.strict import raise_if_strict
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -48,9 +49,12 @@ class BoardsMixin(JiraClient):
             )
             return boards.get("values", []) if isinstance(boards, dict) else []
         except requests.HTTPError as e:
-            logger.error(f"Error getting all agile boards: {str(e.response.content)}")
+            raise_if_strict(e)
+            body = e.response.content if e.response is not None else b""
+            logger.error(f"Error getting all agile boards: {body}")
             return []
         except Exception as e:
+            raise_if_strict(e)
             logger.error(f"Error getting all agile boards: {str(e)}")
             return []
 

@@ -714,29 +714,38 @@ async def get_issue(
         result.setdefault("changelogs", [])
 
     # Enrichments that require separate API calls
+    include_errors: dict[str, str] = {}
+
     if "remote_links" in include_sections:
         try:
             result["remote_links"] = jira.get_remote_issue_links(issue_key)
-        except Exception:  # noqa: BLE001
+        except Exception as _e:  # noqa: BLE001
             result["remote_links"] = []
+            include_errors["remote_links"] = str(_e)
 
     if "transitions" in include_sections:
         try:
             result["transitions"] = jira.get_available_transitions(issue_key)
-        except Exception:  # noqa: BLE001
+        except Exception as _e:  # noqa: BLE001
             result["transitions"] = []
+            include_errors["transitions"] = str(_e)
 
     if "watchers" in include_sections:
         try:
             result["watchers"] = jira.get_issue_watchers(issue_key)
-        except Exception:  # noqa: BLE001
+        except Exception as _e:  # noqa: BLE001
             result["watchers"] = {}
+            include_errors["watchers"] = str(_e)
 
     if "worklogs" in include_sections:
         try:
             result["worklogs"] = jira.get_worklogs(issue_key)
-        except Exception:  # noqa: BLE001
+        except Exception as _e:  # noqa: BLE001
             result["worklogs"] = []
+            include_errors["worklogs"] = str(_e)
+
+    if include_errors:
+        result["include_errors"] = include_errors
 
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -1009,7 +1018,8 @@ async def get_field_options(
     issue_type: Annotated[
         str | None,
         Field(
-            description="Issue type name or ID (required for Server/DC). Example: 'Bug' or '3'",
+            description="Issue type name or ID (required for Server/DC). "
+            "Example: 'Bug' or '3'",
             default=None,
         ),
     ] = None,
