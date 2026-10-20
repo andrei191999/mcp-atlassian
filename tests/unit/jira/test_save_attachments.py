@@ -341,6 +341,33 @@ def test_dest_created_between_check_and_publish_not_overwritten(fetcher, tmp_pat
         assert actual.name != "a.txt" or actual.read_text() != "concurrent"
 
 
+def test_mid_stream_failure_temp_removed(fetcher, tmp_path):
+    """A failure mid-stream removes the temp file, leaving no dest file."""
+    _issue(fetcher, "a.txt")
+
+    def _fails_midstream(url, **_kwargs):
+        resp = MagicMock()
+        resp.status_code = 200
+        chunks_sent = [False]
+
+        def _chunks():
+            yield b"first chunk"
+            chunks_sent[0] = True
+            raise RuntimeError("connection reset mid-stream")
+
+        resp.iter_content = lambda chunk_size=8192: _chunks()
+        return resp
+
+    fetcher.jira._session.get.side_effect = _fails_midstream
+    result = fetcher.save_issue_attachments("IMPL-1")
+
+    assert not result["saved"]
+    target = tmp_path / ".jira-attachments" / "IMPL-1"
+    if target.exists():
+        assert not list(target.glob("*.part")), "temp .part must be removed on failure"
+        assert not list(target.glob("a.txt")), "dest must not exist after failure"
+
+
 @pytest.mark.skipif(
     sys.platform == "win32",
     reason="symlinks require elevated privileges on Windows",

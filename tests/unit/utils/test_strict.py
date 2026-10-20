@@ -71,3 +71,21 @@ async def test_strict_reads_async_interleaving():
     await asyncio.gather(strict_task(), non_strict_task())
     assert True in results   # strict task saw True
     assert False in results  # non-strict task saw False
+
+
+@pytest.mark.anyio
+async def test_strict_reads_reset_on_anyio_cancel():
+    """Cancellation inside strict_reads() still resets the flag."""
+    import anyio
+
+    from mcp_atlassian.utils.strict import _STRICT_READS
+
+    async def cancellable():
+        with strict_reads():
+            await anyio.sleep_forever()  # will be cancelled
+
+    with anyio.CancelScope() as scope:
+        scope.cancel()
+        await cancellable()
+
+    assert _STRICT_READS.get() is False, "strict flag must reset after cancellation"

@@ -77,14 +77,50 @@ def _safe_filename(name: str, target_dir: Path) -> str:
         max_stem = 1
     if len(stem) > max_stem:
         stem = stem[:max_stem]
+    # Strip trailing dots/spaces that truncation may have exposed, then fall back.
+    stem = stem.rstrip(" .") or "attachment"
     # Re-check reserved names on the final name (truncation may expose a reserved stem)
     final = stem + ext
     final = _apply_reserved_prefix(final)
     return final
 
 
+def _check_no_symlinks_in_chain(cwd: Path, target: Path) -> None:
+    """Raise ValueError if any path component from *cwd* to *target* is a symlink.
+
+    On Windows, also rejects reparse points (FILE_ATTRIBUTE_REPARSE_POINT = 0x400).
+    """
+    # Walk the relative parts from cwd down to target
+    try:
+        rel = target.relative_to(cwd)
+    except ValueError:
+        return  # already outside cwd; the caller already rejected this
+    current = cwd
+    for part in rel.parts:
+        current = current / part
+        try:
+            st = os.lstat(current)
+        except OSError:
+            break  # path doesn't exist yet — nothing to reject
+        if os.path.islink(current):
+            msg = f"Symlink detected in path chain: {current}"
+            raise ValueError(msg)
+        if sys.platform == "win32":
+            reparse_flag = 0x400  # FILE_ATTRIBUTE_REPARSE_POINT
+            if st.st_file_attributes & reparse_flag:
+                msg = f"Reparse point (junction/symlink) detected: {current}"
+                raise ValueError(msg)
+
+
 def _check_dir_safe(directory: Path, cwd: Path) -> None:
-    """Re-resolve *directory* and raise ValueError if outside *cwd* or equal to it."""
+    """Re-resolve *directory* and raise ValueError if outside *cwd* or equal to it.
+
+    Also rejects any symlink or Windows reparse point in the path chain between
+    *cwd* and *directory* to guard against post-check path swaps.
+
+    Residual race: an ancestor created AFTER this check but BEFORE the write can
+    still redirect it. Full handle-anchored writes are out of scope for this tool.
+    """
     resolved = directory.resolve()
     if resolved == cwd:
         raise ValueError(
@@ -93,6 +129,8 @@ def _check_dir_safe(directory: Path, cwd: Path) -> None:
     if not str(resolved).startswith(str(cwd) + os.sep):
         msg = f"Path traversal detected: {directory} resolves outside {cwd}"
         raise ValueError(msg)
+    # Walk components from cwd to directory; reject symlinks / reparse points.
+    _check_no_symlinks_in_chain(cwd, resolved)
 
 
 def _publish_no_overwrite(tmp: str, dest: Path) -> None:
@@ -136,6 +174,9 @@ def _stream_to_path(
     dest_dir = dest.parent
     tmp_fd: int | None = None
     tmp_path: str | None = None
+    # Saved (st_dev, st_ino) for owned-file verification before cleanup.
+    tmp_dev: int = -1
+    tmp_ino: int = -1
     try:
         # Re-resolve the destination directory before opening any file.
         _check_dir_safe(dest_dir, cwd)
@@ -143,6 +184,12 @@ def _stream_to_path(
 
         # Exclusive temp file (O_CREAT|O_EXCL) — never truncates an existing file.
         tmp_fd, tmp_path = tempfile.mkstemp(dir=dest_dir, suffix=".part")
+        # Record inode before transferring fd ownership, so cleanup can verify.
+        try:
+            _st = os.fstat(tmp_fd)
+            tmp_dev, tmp_ino = _st.st_dev, _st.st_ino
+        except OSError:
+            pass
 
         resp = session.get(url, stream=True)
         resp.raise_for_status()
@@ -186,9 +233,14 @@ def _stream_to_path(
                 os.close(tmp_fd)
             except OSError:
                 pass
-        if tmp_path is not None and os.path.exists(tmp_path):
+        if tmp_path is not None:
+            # Only remove the temp file if we still own it (compare inodes).
             try:
-                os.remove(tmp_path)
+                _path_st = os.lstat(tmp_path)
+                if (tmp_ino != -1
+                        and _path_st.st_ino == tmp_ino
+                        and _path_st.st_dev == tmp_dev):
+                    os.remove(tmp_path)
             except OSError:
                 pass
     return None, reason
