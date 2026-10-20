@@ -18,7 +18,8 @@ class TestCompactComponents:
             "deleted": False,
         }
         result = compact_components([item])
-        assert result == [{"id": "1", "name": "Backend", "description": "Backend component"}]
+        expected = [{"id": "1", "name": "Backend", "description": "Backend component"}]
+        assert result == expected
 
     def test_drops_empty_description(self):
         item = {"id": "2", "name": "Frontend", "description": ""}
@@ -38,7 +39,8 @@ class TestCompactComponents:
         assert "archived" not in r[1]
 
     def test_unknown_keys_ignored(self):
-        item = {"id": "6", "name": "X", "realAssigneeType": "foo", "isAssigneeTypeValid": True}
+        item = {"id": "6", "name": "X", "realAssigneeType": "foo",
+                "isAssigneeTypeValid": True}
         result = compact_components([item])
         assert set(result[0].keys()) == {"id", "name"}
 
@@ -60,7 +62,10 @@ class TestCompactProjects:
             "projectTypeKey": "software",
         }
         result = compact_projects([item])
-        assert result == [{"key": "BTX", "name": "BTX Project", "id": "10001", "category": "Internal"}]
+        expected = [
+            {"key": "BTX", "name": "BTX Project", "id": "10001", "category": "Internal"}
+        ]
+        assert result == expected
 
     def test_drops_description_and_avatar(self):
         item = {"key": "A", "name": "Alpha", "description": "desc", "avatar_url": "url"}

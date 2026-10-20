@@ -226,45 +226,62 @@ def test_field_options_field_not_on_screen_strict(jira_fetcher: JiraFetcher):
 
 
 def test_every_listed_site_calls_raise_if_strict():
-    """AST scan: each mixin module has raise_if_strict in at least one except block."""
+    """AST scan: each of the 14 documented swallow sites calls raise_if_strict."""
     import ast
     import inspect
-    import textwrap
 
     from mcp_atlassian.jira import boards, fields, projects, sprints
     from mcp_atlassian.jira import field_options as field_options_mod
 
-    def _except_bodies(source: str) -> list[list[ast.stmt]]:
-        """Return the body of every ExceptHandler in the module."""
-        tree = ast.parse(textwrap.dedent(source))
-        bodies = []
-        for node in ast.walk(tree):
-            if isinstance(node, ast.ExceptHandler):
-                bodies.append(node.body)
-        return bodies
+    # (module, function_name): every except handler in that function must call
+    # raise_if_strict (or at least one must — some methods have multiple handlers).
+    sites: list[tuple[object, str]] = [
+        (projects, "get_all_projects"),
+        (projects, "get_project_components"),
+        (projects, "get_project_versions"),
+        (projects, "get_project_issue_types"),
+        (projects, "get_create_fields"),
+        (projects, "get_project_fields"),
+        (projects, "get_project_issues"),
+        (boards, "get_all_agile_boards"),
+        (sprints, "get_all_sprints_from_board"),
+        (field_options_mod, "_get_field_options_server"),
+        (fields, "get_fields"),
+        (fields, "search_fields"),
+    ]
 
-    def _calls_raise_if_strict(stmts: list[ast.stmt]) -> bool:
-        """True if any statement is a call to raise_if_strict(...)."""
-        for stmt in stmts:
-            for node in ast.walk(stmt):
+    def _has_raise_if_strict(node: ast.AST) -> bool:
+        """True if any ExceptHandler in *node* calls raise_if_strict."""
+        for exc_handler in ast.walk(node):
+            if not isinstance(exc_handler, ast.ExceptHandler):
+                continue
+            body_mod = ast.Module(body=exc_handler.body, type_ignores=[])
+            for call_node in ast.walk(body_mod):
                 if (
-                    isinstance(node, ast.Call)
-                    and isinstance(node.func, ast.Name)
-                    and node.func.id == "raise_if_strict"
+                    isinstance(call_node, ast.Call)
+                    and isinstance(call_node.func, ast.Name)
+                    and call_node.func.id == "raise_if_strict"
                 ):
                     return True
         return False
 
-    mods = [projects, boards, sprints, field_options_mod, fields]
-    failures = []
-    for mod in mods:
-        src = inspect.getsource(mod)
-        bodies = _except_bodies(src)
-        # At least one except block in each module must call raise_if_strict
-        if not any(_calls_raise_if_strict(b) for b in bodies):
-            failures.append(mod.__name__)
+    def _find_func(tree: ast.Module, name: str) -> ast.FunctionDef | None:
+        """Find a function/method definition by name anywhere in *tree*."""
+        for node in ast.walk(tree):
+            if isinstance(node, ast.FunctionDef) and node.name == name:
+                return node
+        return None
 
-    assert not failures, (
-        "These modules have no raise_if_strict call in any except block: "
-        + ", ".join(failures)
-    )
+    failures: list[str] = []
+    for mod, fn_name in sites:
+        src = inspect.getsource(mod)
+        tree = ast.parse(src)
+        func_node = _find_func(tree, fn_name)
+        if func_node is None:
+            failures.append(f"{mod.__name__}.{fn_name}: function not found")
+        elif not _has_raise_if_strict(func_node):
+            failures.append(
+                f"{mod.__name__}.{fn_name}: no raise_if_strict in except blocks"
+            )
+
+    assert not failures, "Sites missing raise_if_strict:\n" + "\n".join(failures)

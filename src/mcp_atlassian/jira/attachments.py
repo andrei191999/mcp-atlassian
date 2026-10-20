@@ -4,6 +4,8 @@ import logging
 import mimetypes
 import os
 import re
+import sys
+import tempfile
 from pathlib import Path
 from typing import Any
 
@@ -12,6 +14,7 @@ import requests
 from ..models.jira import JiraAttachment
 from ..utils.io import validate_safe_path
 from ..utils.media import ATTACHMENT_MAX_BYTES
+from ..utils.strict import raise_if_strict
 from .client import JiraClient
 from .protocols import AttachmentsOperationsProto
 
@@ -25,8 +28,10 @@ _SAVE_MAX_BYTES_ENV = "JIRA_SAVE_ATTACHMENTS_MAX_BYTES"
 # Characters Windows forbids in file names (also replaced on POSIX for portability).
 _UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 # Windows reserved device names (case-insensitive, with optional extension).
+# Includes superscript digit variants (¹²³ = \xb9\xb2\xb3) for completeness.
 _WIN_RESERVED = re.compile(
-    r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re.IGNORECASE
+    r"^(CON|PRN|AUX|NUL|COM[\d\xb9\xb2\xb3]|LPT[\d\xb9\xb2\xb3])([\. ].*|$)",
+    re.IGNORECASE,
 )
 DEFAULT_ATTACHMENTS_DIR = ".jira-attachments"
 # Keep full paths under this to stay clear of Windows MAX_PATH (260).
@@ -42,20 +47,29 @@ def _save_max_bytes() -> int:
         return _SAVE_DEFAULT_MAX_BYTES
 
 
+def _apply_reserved_prefix(base: str) -> str:
+    """Prepend '_' when *base* is a Windows reserved device name."""
+    stem, ext = os.path.splitext(base)
+    # Strip trailing spaces/dots from stem before checking (reserved names match these)
+    clean_stem = stem.rstrip(". ")
+    if _WIN_RESERVED.match(clean_stem + ext):
+        return "_" + base
+    return base
+
+
 def _safe_filename(name: str, target_dir: Path) -> str:
     """Reduce a Jira-supplied filename to a safe, portable path component.
 
-    Handles:
-    - Path traversal (takes basename only)
-    - Windows-illegal characters → ``_``
-    - Windows reserved device names → prepend ``_``
-    - Overly long names → truncate so path fits within _MAX_PATH_LENGTH
+    Steps (in order):
+    1. Take basename only (no path traversal)
+    2. Replace Windows-illegal chars with '_'
+    3. Strip leading/trailing spaces and trailing dots
+    4. Truncate stem so full path fits in _MAX_PATH_LENGTH
+    5. Re-check reserved names on the FINAL (post-truncation) stem
     """
     base = Path(name.replace("\\", "/")).name
     base = _UNSAFE_FILENAME_CHARS.sub("_", base).strip().rstrip(".") or "attachment"
-    if _WIN_RESERVED.match(base):
-        base = "_" + base
-    # Truncate if the final path would exceed _MAX_PATH_LENGTH
+    # Truncate
     prefix = str(target_dir) + os.sep
     stem, ext = os.path.splitext(base)
     max_stem = _MAX_PATH_LENGTH - len(prefix) - len(ext)
@@ -63,8 +77,33 @@ def _safe_filename(name: str, target_dir: Path) -> str:
         max_stem = 1
     if len(stem) > max_stem:
         stem = stem[:max_stem]
-    base = stem + ext
-    return base
+    # Re-check reserved names on the final name (truncation may expose a reserved stem)
+    final = stem + ext
+    final = _apply_reserved_prefix(final)
+    return final
+
+
+def _check_dir_safe(directory: Path, cwd: Path) -> None:
+    """Re-resolve *directory* and raise ValueError if outside *cwd* or equal to it."""
+    resolved = directory.resolve()
+    if resolved == cwd:
+        raise ValueError(
+            "Refusing to save into the working-directory root; use a subdirectory"
+        )
+    if not str(resolved).startswith(str(cwd) + os.sep):
+        msg = f"Path traversal detected: {directory} resolves outside {cwd}"
+        raise ValueError(msg)
+
+
+def _publish_no_overwrite(tmp: str, dest: Path) -> None:
+    """Move *tmp* to *dest* without overwriting; raises FileExistsError on collision."""
+    if sys.platform == "win32":
+        # os.rename on Windows raises FileExistsError when dest already exists.
+        os.rename(tmp, dest)
+    else:
+        # POSIX os.rename silently overwrites; os.link is atomic and non-overwriting.
+        os.link(tmp, dest)
+        os.unlink(tmp)
 
 
 def _unique_path(directory: Path, name: str) -> Path:
@@ -81,31 +120,54 @@ def _unique_path(directory: Path, name: str) -> Path:
 
 def _stream_to_path(
     url: str,
-    path: Path,
+    dest: Path,
     session: Any,
     max_bytes: int,
-) -> tuple[bool, str | None]:
-    """Stream *url* to *path* via a `.part` temp file, then atomically replace.
+    cwd: Path,
+) -> tuple[Path | None, str | None]:
+    """Stream *url* to *dest* exclusively, without overwriting.
 
-    Returns ``(True, None)`` on success or ``(False, reason)`` on failure.
+    Uses mkstemp for exclusive temp-file creation and a no-overwrite publish.
+    Re-resolves the destination directory before and after writing.
+
+    Returns ``(actual_path, None)`` on success or ``(None, reason)`` on failure.
+    The actual path may differ from dest when a collision was resolved.
     """
-    part = path.with_suffix(path.suffix + ".part")
-    os.makedirs(path.parent, exist_ok=True)
-    written = 0
+    dest_dir = dest.parent
+    tmp_fd: int | None = None
+    tmp_path: str | None = None
     try:
+        # Re-resolve the destination directory before opening any file.
+        _check_dir_safe(dest_dir, cwd)
+        dest_dir.mkdir(parents=True, exist_ok=True)
+
+        # Exclusive temp file (O_CREAT|O_EXCL) — never truncates an existing file.
+        tmp_fd, tmp_path = tempfile.mkstemp(dir=dest_dir, suffix=".part")
+
         resp = session.get(url, stream=True)
         resp.raise_for_status()
-        with open(part, "wb") as fh:
+        written = 0
+        with os.fdopen(tmp_fd, "wb") as fh:
+            tmp_fd = None  # ownership transferred to fh
             for chunk in resp.iter_content(chunk_size=8192):
                 if chunk:
                     written += len(chunk)
                     if written > max_bytes:
-                        fh.close()
-                        os.remove(part)
-                        return False, f"exceeded size cap of {max_bytes} bytes"
+                        return None, f"exceeded size cap of {max_bytes} bytes"
                     fh.write(chunk)
-        os.replace(part, path)
-        return True, None
+
+        # Re-resolve before publish to catch any path-swap between check and write.
+        _check_dir_safe(dest_dir, cwd)
+
+        # Non-overwriting publish; retry with next unique name on collision.
+        for _attempt in range(10):
+            try:
+                _publish_no_overwrite(tmp_path, dest)
+                tmp_path = None  # ownership transferred, no cleanup needed
+                return dest, None
+            except (FileExistsError, PermissionError):
+                dest = _unique_path(dest_dir, dest.name)
+        return None, "could not find a unique destination after 10 attempts"
     except requests.HTTPError as exc:
         resp_obj = exc.response
         if resp_obj is not None:
@@ -114,14 +176,22 @@ def _stream_to_path(
             reason = str(exc) or "HTTPError"
     except OSError as exc:
         reason = str(exc)
+    except ValueError:
+        raise  # re-raise path-safety errors as-is
     except Exception as exc:  # noqa: BLE001
         reason = str(exc)
-    if os.path.exists(part):
-        try:
-            os.remove(part)
-        except OSError:
-            pass
-    return False, reason
+    finally:
+        if tmp_fd is not None:
+            try:
+                os.close(tmp_fd)
+            except OSError:
+                pass
+        if tmp_path is not None and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+    return None, reason
 
 
 class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
@@ -241,7 +311,9 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             raise TypeError(msg)
 
         if "fields" not in issue_data:
-            logger.error(f"Could not retrieve issue {issue_key}")
+            msg = f"Issue {issue_key}: response missing 'fields' key"
+            logger.error(msg)
+            raise_if_strict(RuntimeError(msg))
             return []
 
         attachment_data = issue_data.get("fields", {}).get("attachment", [])
@@ -527,20 +599,22 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 continue
             safe_name = _safe_filename(att.filename, target)
             dest = _unique_path(target, safe_name)
-            ok, reason = _stream_to_path(att.url, dest, self.jira._session, max_bytes)
-            if not ok:
+            actual, reason = _stream_to_path(
+                att.url, dest, self.jira._session, max_bytes, cwd
+            )
+            if actual is None:
                 failed.append({
                     "filename": att.filename,
                     "error": reason or "Download failed",
                 })
                 continue
             entry: dict[str, Any] = {
-                "filename": dest.name,
-                "path": str(dest),
-                "size": dest.stat().st_size,
+                "filename": actual.name,
+                "path": str(actual),
+                "size": actual.stat().st_size,
             }
             orig = att.filename
-            if dest.name != orig:
+            if actual.name != orig:
                 entry["renamed_from"] = orig
             saved.append(entry)
 

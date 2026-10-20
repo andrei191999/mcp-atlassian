@@ -176,9 +176,21 @@ def real_jira_fetcher():
 async def test_read_tool_real_mixin_backend_failure_is_error(
     real_jira_fetcher: JiraFetcher, monkeypatch
 ):
-    """Gap-2: backend jira API failure propagates via real mixin as ToolError."""
+    """Gap-2 (revised): backend jira API failure propagates via real mixin as ToolError.
+
+    jira_mcp is an ErrorPreservingFastMCP — the strict_reads wrapper is applied
+    when tools are registered on it. Tools are dispatched on jira_mcp both directly
+    and when jira_mcp is mounted on main_mcp (namespace='jira'), so Client(jira_mcp)
+    exercises the exact same code path as the production stack.
+    """
+    from mcp_atlassian.servers.error_handling import ErrorPreservingFastMCP
+
+    assert isinstance(jira_mcp, ErrorPreservingFastMCP), (
+        "jira_mcp must be ErrorPreservingFastMCP so the strict_reads wrapper applies"
+    )
+    _expected_reason = "No project could be found with key 'NOPE'"
     real_jira_fetcher.jira.get_project_components = MagicMock(
-        side_effect=requests.HTTPError("No project could be found with key 'NOPE'")
+        side_effect=requests.HTTPError(_expected_reason)
     )
     monkeypatch.setattr(
         "mcp_atlassian.servers.jira.get_jira_fetcher",
@@ -189,8 +201,8 @@ async def test_read_tool_real_mixin_backend_failure_is_error(
         async with Client(jira_mcp) as client:
             await client.call_tool("get_project_components", {"project_key": "NOPE"})
 
-    assert "No project could be found" in str(exc.value), (
-        f"Expected the real error reason in ToolError; got: {exc.value}"
+    assert _expected_reason in str(exc.value), (
+        f"Expected exact backend reason in ToolError; got: {exc.value}"
     )
 
 
@@ -198,12 +210,24 @@ async def test_read_tool_real_mixin_backend_failure_is_error(
 async def test_write_tool_real_mixin_soft_fallback(
     real_jira_fetcher: JiraFetcher, monkeypatch
 ):
-    """Gap-1: write tool path swallows get_project_issue_types failure softly.
+    """Gap-1: write tool does NOT run in strict_reads; raise_if_strict is a no-op.
 
-    Using issue_type='Epic' triggers _find_epic_issue_type_id → get_project_issue_types
-    → backend HTTPError. The write tool is NOT in strict_reads, so raise_if_strict
-    is a no-op; error is soft-swallowed and create_issue succeeds.
+    Using 'Epic' triggers _find_epic_issue_type_id → get_project_issue_types →
+    HTTPError → raise_if_strict. Spy confirms _STRICT_READS is False at that site.
     """
+    from mcp_atlassian.utils.strict import _STRICT_READS
+    from mcp_atlassian.utils.strict import raise_if_strict as _orig_rifs
+
+    strict_values: list[bool] = []
+
+    def _spy_raise_if_strict(exc: BaseException) -> None:
+        strict_values.append(_STRICT_READS.get())
+        _orig_rifs(exc)
+
+    monkeypatch.setattr(
+        "mcp_atlassian.jira.projects.raise_if_strict", _spy_raise_if_strict
+    )
+
     # Backend get_project_issue_types call raises
     real_jira_fetcher.jira.issue_createmeta_issuetypes = MagicMock(
         side_effect=requests.HTTPError("boom")
@@ -247,3 +271,8 @@ async def test_write_tool_real_mixin_soft_fallback(
     assert result.content is not None
     # The real code path must have been reached (not a mock bypass)
     real_jira_fetcher.jira.issue_createmeta_issuetypes.assert_called()
+    # Confirm strict flag was False when raise_if_strict was called from the write path
+    assert strict_values, "raise_if_strict must be called from the write tool path"
+    assert all(v is False for v in strict_values), (
+        f"Write tool ran with strict_reads=True at some point: {strict_values}"
+    )

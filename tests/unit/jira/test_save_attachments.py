@@ -1,8 +1,9 @@
 """Tests for D15: jira_save_attachments — save to disk, compact manifest."""
 
 import os
+import sys
 from pathlib import Path
-from unittest.mock import MagicMock, patch
+from unittest.mock import MagicMock
 
 import pytest
 
@@ -19,7 +20,7 @@ def fetcher(jira_fetcher: JiraFetcher, tmp_path: Path, monkeypatch):
     monkeypatch.chdir(tmp_path)
     jira_fetcher.jira = MagicMock()
 
-    def _get(url, stream=True):
+    def _get(url, **_kwargs):
         resp = MagicMock()
         name = url.rsplit("/", 1)[-1]
         resp.status_code = 200
@@ -132,7 +133,8 @@ async def test_tool_is_read_tagged_without_write_meta():
     assert {"jira", "read", "toolset:jira_attachments"} <= set(tool.tags)
     assert "write" not in tool.tags
     assert (tool.meta or {}).get("anthropic/requiresUserInteraction") is not True
-    assert set(tool.parameters["properties"]) == {"issue_key", "filenames", "target_dir"}
+    expected_props = {"issue_key", "filenames", "target_dir"}
+    assert set(tool.parameters["properties"]) == expected_props
     assert tool.parameters["required"] == ["issue_key"]
 
 
@@ -171,7 +173,7 @@ def test_failed_download_reports_http_reason(fetcher, tmp_path):
     """A 403 response gives failed[0].error containing the HTTP status."""
     _issue(fetcher, "secret.pdf")
 
-    def _403(url, stream=True):
+    def _403(url, **_kwargs):
         resp = MagicMock()
         resp.status_code = 403
         resp.raise_for_status.side_effect = __import__("requests").HTTPError(
@@ -191,7 +193,7 @@ def test_part_file_removed_on_failure(fetcher, tmp_path):
     """A failed download leaves no .part file on disk."""
     _issue(fetcher, "a.txt")
 
-    def _fail(url, stream=True):
+    def _fail(url, **_kwargs):
         resp = MagicMock()
         resp.status_code = 500
         resp.raise_for_status.side_effect = __import__("requests").HTTPError(
@@ -219,7 +221,8 @@ def test_size_cap_skips_large(fetcher, tmp_path, monkeypatch):
     saved_names = [s["filename"] for s in result["saved"]]
     assert "big.bin" in skipped_names
     assert "small.txt" in saved_names
-    assert any("too large" in s["reason"] for s in result["skipped"] if s["filename"] == "big.bin")
+    big_skip = next(s for s in result["skipped"] if s["filename"] == "big.bin")
+    assert "too large" in big_skip["reason"]
 
 
 def test_windows_reserved_names(fetcher, tmp_path):
@@ -254,3 +257,101 @@ def test_available_listed_when_name_missing(fetcher, tmp_path):
     available_names = [a["filename"] for a in result["available"]]
     assert "report.pdf" in available_names
     assert "data.csv" in available_names
+
+
+# ---------------------------------------------------------------------------
+# Security hardening tests (D15 security review)
+# ---------------------------------------------------------------------------
+
+
+def test_streaming_overflow_no_dest_no_temp(fetcher, tmp_path, monkeypatch):
+    """Body exceeding max_bytes: no dest file, no orphaned temp file."""
+    cap = 5
+    monkeypatch.setenv("JIRA_SAVE_ATTACHMENTS_MAX_BYTES", str(cap))
+    _issue(fetcher, ("big.bin", 1))  # Jira metadata says 1 byte
+
+    def _big(url, **_kwargs):
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.iter_content.return_value = [b"x" * (cap + 10)]
+        return resp
+
+    fetcher.jira._session.get.side_effect = _big
+    result = fetcher.save_issue_attachments("IMPL-1")
+
+    assert result["saved"] == []
+    assert result["failed"], "overflow should be reported as failed"
+    target = tmp_path / ".jira-attachments" / "IMPL-1"
+    if target.exists():
+        assert not list(target.glob("*.part")), "temp .part file must be removed"
+        assert not list(target.glob("big.bin")), "dest must not exist"
+
+
+def test_preexisting_part_file_untouched(fetcher, tmp_path):
+    """A pre-existing .part file from another process is NOT overwritten."""
+    _issue(fetcher, "a.txt")
+    target = tmp_path / ".jira-attachments" / "IMPL-1"
+    target.mkdir(parents=True)
+    part = target / "a.txt.part"
+    part.write_text("previous")
+
+    result = fetcher.save_issue_attachments("IMPL-1")
+
+    # The pre-existing .part file must still contain the original data
+    assert part.read_text() == "previous", "pre-existing .part must not be truncated"
+    # The download itself may succeed with a different temp name (mkstemp is unique)
+    # so just verify the saved entry if any is valid
+    for entry in result["saved"]:
+        assert Path(entry["path"]).exists()
+
+
+def test_dest_created_between_check_and_publish_not_overwritten(fetcher, tmp_path):
+    """Simulate a race: dest appears after _unique_path but before publish."""
+    _issue(fetcher, "a.txt")
+    from mcp_atlassian.jira import attachments as att_mod
+
+    orig_unique = att_mod._unique_path
+
+    call_count = [0]
+
+    def _racing_unique(directory, name):
+        path = orig_unique(directory, name)
+        call_count[0] += 1
+        # After the first unique_path call, create the dest to simulate a race
+        if call_count[0] == 1:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("concurrent")
+        return path
+
+    import unittest.mock
+    with unittest.mock.patch.object(att_mod, "_unique_path", _racing_unique):
+        result = fetcher.save_issue_attachments("IMPL-1")
+
+    # The concurrent file must still contain "concurrent"
+    concurrent = tmp_path / ".jira-attachments" / "IMPL-1" / "a.txt"
+    if concurrent.exists():
+        assert concurrent.read_text() == "concurrent", (
+            "concurrent file must not be overwritten"
+        )
+
+    # A collision-resolved file should be in saved
+    if result["saved"]:
+        actual = Path(result["saved"][0]["path"])
+        assert actual.exists()
+        assert actual.name != "a.txt" or actual.read_text() != "concurrent"
+
+
+@pytest.mark.skipif(
+    sys.platform == "win32",
+    reason="symlinks require elevated privileges on Windows",
+)
+def test_symlink_ancestor_escape_rejected(fetcher, tmp_path):
+    """A symlink in the target path that escapes cwd is rejected."""
+    escape_dir = tmp_path.parent / "escape_target"
+    escape_dir.mkdir(exist_ok=True)
+    link = tmp_path / "link_to_outside"
+    link.symlink_to(escape_dir)
+
+    _issue(fetcher, "a.txt")
+    with pytest.raises(ValueError, match="traversal|outside"):
+        fetcher.save_issue_attachments("IMPL-1", target_dir=str(link / "sub"))
