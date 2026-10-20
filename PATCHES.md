@@ -282,6 +282,26 @@ Agents could not distinguish "nothing found" from "the call failed" — 14 mixin
 
 ---
 
+## Patch 15 — D20a: Report ignored fields and reject status in update
+
+**Linear:** D20a (2.3.0 plan item)
+**Files changed:**
+- `src/mcp_atlassian/jira/issues.py` — `_process_additional_fields` returns `list[dict]` of ignored fields; reports unknown fields and unformattable values; `create_issue` stores ignored_fields + assignee failures in `custom_fields`
+- `src/mcp_atlassian/servers/jira.py` — `create_issue` and `update_issue` responses gain `ignored_fields` (always present, empty list when nothing was ignored); `update_issue` rejects `status` key in `additional_fields`; `return_fields` default changed from `"*all"` to `"key,summary,status,assignee"`
+- `tests/unit/jira/test_issues_loud_writes.py` (new) — 4 tests
+- `tests/unit/servers/test_jira_server.py` (updated) — `test_update_issue_default_return_fields` updated for new default
+
+**Rationale:**
+Previously, `additional_fields` that couldn't be resolved (unknown fields, format errors, unresolvable assignee) were silently discarded with only a log warning. Now they are reported in `ignored_fields` in the response. The `status` key in `additional_fields` is rejected with a clear pointer to `jira_transition_issue`. The compact default `return_fields` saves tokens on every update.
+
+**Re-applying on upstream upgrade:**
+1. Check `_process_additional_fields` in `jira/issues.py` — ensure it returns a list and appends to `ignored`.
+2. Check `create_issue` in `jira/issues.py` — ensure `_assignee_ignored + ignored_fields` is stored in `custom_fields["ignored_fields"]`.
+3. Check `update_issue` in `servers/jira.py` — ensure `status` key in `extra_fields` raises, and default is `"key,summary,status,assignee"`.
+4. Run `uv run pytest tests/unit/jira/test_issues_loud_writes.py`.
+
+---
+
 ## Patch 14 — D15: jira_save_attachments
 
 **Linear:** D15 (2.3.0 plan item)

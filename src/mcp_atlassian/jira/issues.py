@@ -676,12 +676,14 @@ class IssuesMixin(
             # field during creation, so the post-creation call acts as a safety
             # net (similar to the epic two-step pattern).
             assignee_identifier = None
+            _assignee_ignored: list[dict[str, str]] = []
             if assignee:
                 try:
                     assignee_identifier = self._get_account_id(assignee)
                     self._add_assignee_to_fields(fields, assignee_identifier)
                 except ValueError as e:
                     logger.warning(f"Could not resolve assignee: {str(e)}")
+                    _assignee_ignored = [{"field": "assignee", "reason": str(e)}]
 
             # Add components if provided
             if components:
@@ -718,7 +720,7 @@ class IssuesMixin(
                 self._prepare_parent_fields(fields, kwargs)
 
             # Process **kwargs using the dynamic field map
-            self._process_additional_fields(fields, kwargs_copy)
+            ignored_fields = self._process_additional_fields(fields, kwargs_copy)
 
             # Create the issue (use v3 API on Cloud for ADF description)
             has_adf = isinstance(fields.get("description"), dict)
@@ -770,7 +772,10 @@ class IssuesMixin(
                 msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
                 logger.error(msg)
                 raise TypeError(msg)
-            return JiraIssue.from_api_response(issue_data)
+            issue = JiraIssue.from_api_response(issue_data)
+            all_ignored = _assignee_ignored + ignored_fields
+            issue.custom_fields["ignored_fields"] = all_ignored
+            return issue
 
         except Exception as e:
             self._handle_create_issue_error(e, issue_type)
@@ -1000,7 +1005,7 @@ class IssuesMixin(
 
     def _process_additional_fields(
         self, fields: dict[str, Any], kwargs: dict[str, Any]
-    ) -> None:
+    ) -> list[dict[str, str]]:
         """
         Processes keyword arguments to add standard or custom fields to the issue fields dictionary.
         Uses the dynamic field map from FieldsMixin to identify field IDs.
@@ -1008,7 +1013,11 @@ class IssuesMixin(
         Args:
             fields: The fields dictionary to update
             kwargs: Additional fields provided via **kwargs
+
+        Returns:
+            List of dicts with 'field' and 'reason' for fields that were ignored.
         """
+        ignored: list[dict[str, str]] = []
         # Ensure field map is loaded/cached
         field_map = (
             self._generate_field_map()
@@ -1017,7 +1026,7 @@ class IssuesMixin(
             logger.error(
                 "Could not generate field map. Cannot process additional fields."
             )
-            return
+            return ignored
 
         # Process each kwarg
         # Iterate over a copy to allow modification of the original kwargs if needed elsewhere
@@ -1062,6 +1071,13 @@ class IssuesMixin(
                 field_definition = self.get_field_by_id(
                     api_field_id
                 )  # From FieldsMixin
+                if field_definition is None and api_field_id not in field_map.values():
+                    # Cannot verify the field exists; report it as unknown
+                    logger.warning(
+                        f"Ignoring field '{key}' ({api_field_id}): not found in field schema."
+                    )
+                    ignored.append({"field": key, "reason": "unknown field"})
+                    continue
                 formatted_value = self._format_field_value_for_write(
                     api_field_id, value, field_definition
                 )
@@ -1071,14 +1087,19 @@ class IssuesMixin(
                         f"Added field '{api_field_id}' from kwarg '{key}': {formatted_value}"
                     )
                 else:
+                    reason = "value could not be formatted for Jira"
                     logger.warning(
                         f"Skipping field '{key}' due to formatting error or invalid value."
                     )
+                    ignored.append({"field": key, "reason": reason})
             else:
                 # 4. Unrecognized key - log a warning and skip
                 logger.warning(
                     f"Ignoring unrecognized field '{key}' passed via kwargs."
                 )
+                ignored.append({"field": key, "reason": "unknown field"})
+
+        return ignored
 
     def _handle_create_issue_error(self, exception: Exception, issue_type: str) -> None:
         """

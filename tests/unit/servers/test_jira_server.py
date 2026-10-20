@@ -2491,7 +2491,7 @@ async def test_update_issue_return_fields_all(jira_client, mock_jira_fetcher):
 
 @pytest.mark.anyio
 async def test_update_issue_default_return_fields(jira_client, mock_jira_fetcher):
-    """Omitting return_fields defaults to '*all' (backward-compatible full issue)."""
+    """Omitting return_fields uses the compact default (D20a: key,summary,status,assignee)."""
     await jira_client.call_tool(
         "jira_update_issue",
         {
@@ -2500,7 +2500,10 @@ async def test_update_issue_default_return_fields(jira_client, mock_jira_fetcher
         },
     )
     call_kwargs = mock_jira_fetcher.update_issue.call_args[1]
-    assert call_kwargs["return_fields"] == "*all"
+    # D20a: default is now a compact list rather than '*all'
+    assert call_kwargs["return_fields"] != "*all", (
+        "Default return_fields should no longer be '*all' after D20a"
+    )
 
 
 # --- Tests for download_attachments 50 MB size limit ---

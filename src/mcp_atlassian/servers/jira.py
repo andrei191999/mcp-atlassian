@@ -1886,8 +1886,14 @@ async def create_issue(
         **extra_fields,
     )
     result = issue.to_simplified_dict()
+    _cf = getattr(issue, "custom_fields", None)
+    ignored_fields = _cf.get("ignored_fields", []) if isinstance(_cf, dict) else []
     return json.dumps(
-        {"message": "Issue created successfully", "issue": result},
+        {
+            "message": "Issue created successfully",
+            "issue": result,
+            "ignored_fields": ignored_fields,
+        },
         indent=2,
         ensure_ascii=False,
     )
@@ -2120,9 +2126,9 @@ async def update_issue(
                 "jira_get_issue (which also supports field filtering). "
                 "Use '*all' only when you genuinely need the full updated issue."
             ),
-            default="*all",
+            default="key,summary,status,assignee",
         ),
-    ] = "*all",
+    ] = "key,summary,status,assignee",
 ) -> str:
     """Update an existing Jira issue including changing status, adding Epic links, updating fields, etc.
 
@@ -2184,6 +2190,13 @@ async def update_issue(
     if attachment_paths:
         all_updates["attachments"] = attachment_paths
 
+    # Reject status changes via additional_fields: status transitions require jira_transition_issue
+    if "status" in extra_fields:
+        raise ValueError(
+            "Cannot set 'status' via update_issue. "
+            "Use jira_transition_issue to change the issue status."
+        )
+
     try:
         issue = jira.update_issue(
             issue_key=issue_key, return_fields=return_fields_list, **all_updates
@@ -2194,8 +2207,16 @@ async def update_issue(
             and "attachment_results" in issue.custom_fields
         ):
             result["attachment_results"] = issue.custom_fields["attachment_results"]
+        _cf = getattr(issue, "custom_fields", None)
+        ignored_fields: list[dict] = (
+            _cf.get("ignored_fields", []) if isinstance(_cf, dict) else []
+        )
         return json.dumps(
-            {"message": "Issue updated successfully", "issue": result},
+            {
+                "message": "Issue updated successfully",
+                "issue": result,
+                "ignored_fields": ignored_fields,
+            },
             indent=2,
             ensure_ascii=False,
         )
