@@ -279,3 +279,21 @@ Agents could not distinguish "nothing found" from "the call failed" — 14 mixin
 1. Ensure `src/mcp_atlassian/utils/compact.py` exists.
 2. In `servers/jira.py`: verify `compact_components` and `compact_projects` are applied after the existing uppercase/filter loops when `verbose=False`.
 3. Run `uv run pytest tests/unit/utils/test_compact.py tests/unit/servers/test_compact_tools.py`.
+
+---
+
+## Patch 14 — D15: jira_save_attachments
+
+**Linear:** D15 (2.3.0 plan item)
+**Files changed:**
+- `src/mcp_atlassian/jira/attachments.py` — new helpers (`_safe_filename`, `_unique_path`, `_stream_to_path`) and `save_issue_attachments` mixin; new constants and `_UNSAFE_FILENAME_CHARS` / `_WIN_RESERVED` regexes
+- `src/mcp_atlassian/servers/jira.py` — new `save_attachments` tool with `ToolError` for path violations; tagged `read`, no write meta
+- `tests/unit/jira/test_save_attachments.py` (new) — 14 tests (7 ported from spike + 7 hardening)
+
+**Rationale:**
+`jira_download_attachments` base64-encodes every attachment into context (up to 50 MB each). The new tool streams files to disk and returns only a compact manifest. Hardening beyond the spike: `.part` → atomic `os.replace`, HTTP reason in `failed[].error`, per-file size cap (default 50 MB, overridable via `JIRA_SAVE_ATTACHMENTS_MAX_BYTES`), Windows reserved device name handling, path-length cap (240 chars), `available` list when a requested filename is missing, `ToolError` for path violations.
+
+**Re-applying on upstream upgrade:**
+1. Ensure the helpers and `_WIN_RESERVED` regex survive upstream changes to `attachments.py`.
+2. Verify `save_attachments` tool is placed before `download_attachments` in `servers/jira.py`.
+3. Run `uv run pytest tests/unit/jira/test_save_attachments.py tests/unit/servers/test_jira_write_meta.py`.

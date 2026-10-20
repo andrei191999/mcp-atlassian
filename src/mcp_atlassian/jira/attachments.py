@@ -3,8 +3,11 @@
 import logging
 import mimetypes
 import os
+import re
 from pathlib import Path
 from typing import Any
+
+import requests
 
 from ..models.jira import JiraAttachment
 from ..utils.io import validate_safe_path
@@ -14,6 +17,111 @@ from .protocols import AttachmentsOperationsProto
 
 # Configure logging
 logger = logging.getLogger("mcp-jira")
+
+# Default size cap for save_issue_attachments (50 MB).
+_SAVE_DEFAULT_MAX_BYTES = 50 * 1024 * 1024
+_SAVE_MAX_BYTES_ENV = "JIRA_SAVE_ATTACHMENTS_MAX_BYTES"
+
+# Characters Windows forbids in file names (also replaced on POSIX for portability).
+_UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+# Windows reserved device names (case-insensitive, with optional extension).
+_WIN_RESERVED = re.compile(
+    r"^(CON|PRN|AUX|NUL|COM[1-9]|LPT[1-9])(\..*)?$", re.IGNORECASE
+)
+DEFAULT_ATTACHMENTS_DIR = ".jira-attachments"
+# Keep full paths under this to stay clear of Windows MAX_PATH (260).
+_MAX_PATH_LENGTH = 240
+
+
+def _save_max_bytes() -> int:
+    """Return the per-file byte cap, from env or the 50 MB default."""
+    raw = os.environ.get(_SAVE_MAX_BYTES_ENV, "")
+    try:
+        return int(raw) if raw.strip() else _SAVE_DEFAULT_MAX_BYTES
+    except ValueError:
+        return _SAVE_DEFAULT_MAX_BYTES
+
+
+def _safe_filename(name: str, target_dir: Path) -> str:
+    """Reduce a Jira-supplied filename to a safe, portable path component.
+
+    Handles:
+    - Path traversal (takes basename only)
+    - Windows-illegal characters → ``_``
+    - Windows reserved device names → prepend ``_``
+    - Overly long names → truncate so path fits within _MAX_PATH_LENGTH
+    """
+    base = Path(name.replace("\\", "/")).name
+    base = _UNSAFE_FILENAME_CHARS.sub("_", base).strip().rstrip(".") or "attachment"
+    if _WIN_RESERVED.match(base):
+        base = "_" + base
+    # Truncate if the final path would exceed _MAX_PATH_LENGTH
+    prefix = str(target_dir) + os.sep
+    stem, ext = os.path.splitext(base)
+    max_stem = _MAX_PATH_LENGTH - len(prefix) - len(ext)
+    if max_stem < 1:
+        max_stem = 1
+    if len(stem) > max_stem:
+        stem = stem[:max_stem]
+    base = stem + ext
+    return base
+
+
+def _unique_path(directory: Path, name: str) -> Path:
+    """Return directory/name, or 'stem (N).ext' when that already exists."""
+    candidate = directory / name
+    if not os.path.lexists(candidate):
+        return candidate
+    stem, ext = os.path.splitext(name)
+    n = 1
+    while os.path.lexists(directory / f"{stem} ({n}){ext}"):
+        n += 1
+    return directory / f"{stem} ({n}){ext}"
+
+
+def _stream_to_path(
+    url: str,
+    path: Path,
+    session: Any,
+    max_bytes: int,
+) -> tuple[bool, str | None]:
+    """Stream *url* to *path* via a `.part` temp file, then atomically replace.
+
+    Returns ``(True, None)`` on success or ``(False, reason)`` on failure.
+    """
+    part = path.with_suffix(path.suffix + ".part")
+    os.makedirs(path.parent, exist_ok=True)
+    written = 0
+    try:
+        resp = session.get(url, stream=True)
+        resp.raise_for_status()
+        with open(part, "wb") as fh:
+            for chunk in resp.iter_content(chunk_size=8192):
+                if chunk:
+                    written += len(chunk)
+                    if written > max_bytes:
+                        fh.close()
+                        os.remove(part)
+                        return False, f"exceeded size cap of {max_bytes} bytes"
+                    fh.write(chunk)
+        os.replace(part, path)
+        return True, None
+    except requests.HTTPError as exc:
+        resp_obj = exc.response
+        if resp_obj is not None:
+            reason = f"HTTP {resp_obj.status_code}"
+        else:
+            reason = str(exc) or "HTTPError"
+    except OSError as exc:
+        reason = str(exc)
+    except Exception as exc:  # noqa: BLE001
+        reason = str(exc)
+    if os.path.exists(part):
+        try:
+            os.remove(part)
+        except OSError:
+            pass
+    return False, reason
 
 
 class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
@@ -360,6 +468,91 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             "downloaded": downloaded,
             "failed": failed,
         }
+
+    def save_issue_attachments(
+        self,
+        issue_key: str,
+        target_dir: str | None = None,
+        filenames: list[str] | None = None,
+    ) -> dict[str, Any]:
+        """Save (optionally a subset of) an issue's attachments to disk.
+
+        Never overwrites: a name clash is saved as ``name (1).ext`` etc.
+        Returns only metadata (no file content).
+
+        Raises:
+            ValueError: target_dir escapes the working directory or is the cwd root.
+        """
+        cwd = Path(os.getcwd()).resolve()
+        if target_dir:
+            target = validate_safe_path(os.path.abspath(target_dir))
+        else:
+            target = validate_safe_path(cwd / DEFAULT_ATTACHMENTS_DIR / issue_key)
+        if target == cwd:
+            raise ValueError(
+                "Refusing to save into the working-directory root; use a subdirectory"
+            )
+
+        max_bytes = _save_max_bytes()
+        attachments = self.get_issue_attachments(issue_key)
+        wanted = set(filenames) if filenames else None
+        saved: list[dict[str, Any]] = []
+        skipped: list[dict[str, str]] = []
+        failed: list[dict[str, str]] = []
+        available: list[dict[str, Any]] | None = None
+
+        if wanted is not None:
+            present = {a.filename for a in attachments}
+            missing = sorted(wanted - present)
+            for n in missing:
+                skipped.append({"filename": n, "reason": "not found on issue"})
+            if missing:
+                available = [
+                    {"filename": a.filename, "size": a.size} for a in attachments
+                ]
+
+        for att in attachments:
+            if wanted is not None and att.filename not in wanted:
+                continue
+            if not att.url:
+                failed.append({"filename": att.filename, "error": "No URL available"})
+                continue
+            if att.size > max_bytes:
+                skipped.append(
+                    {
+                        "filename": att.filename,
+                        "reason": f"too large ({att.size} bytes > {max_bytes} cap)",
+                    }
+                )
+                continue
+            safe_name = _safe_filename(att.filename, target)
+            dest = _unique_path(target, safe_name)
+            ok, reason = _stream_to_path(att.url, dest, self.jira._session, max_bytes)
+            if not ok:
+                failed.append({
+                    "filename": att.filename,
+                    "error": reason or "Download failed",
+                })
+                continue
+            entry: dict[str, Any] = {
+                "filename": dest.name,
+                "path": str(dest),
+                "size": dest.stat().st_size,
+            }
+            orig = att.filename
+            if dest.name != orig:
+                entry["renamed_from"] = orig
+            saved.append(entry)
+
+        result: dict[str, Any] = {
+            "issue_key": issue_key,
+            "saved": saved,
+            "skipped": skipped,
+            "failed": failed,
+        }
+        if available is not None:
+            result["available"] = available
+        return result
 
     def upload_attachment(self, issue_key: str, file_path: str) -> dict[str, Any]:
         """

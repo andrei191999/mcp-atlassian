@@ -1192,6 +1192,65 @@ async def get_worklog(
 
 @jira_mcp.tool(
     tags={"jira", "read", "toolset:jira_attachments"},
+    annotations={"title": "Save Attachments to Disk", "readOnlyHint": True},
+)
+async def save_attachments(
+    ctx: Context,
+    issue_key: Annotated[
+        str,
+        Field(
+            description="Jira issue key (e.g., 'PROJ-123')",
+            pattern=ISSUE_KEY_PATTERN,
+        ),
+    ],
+    filenames: Annotated[
+        list[str] | None,
+        Field(
+            description="Only save attachments with these exact filenames (default: all)",
+            default=None,
+        ),
+    ] = None,
+    target_dir: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Directory to save into; must be inside the server working directory "
+                "and not the directory root "
+                "(default: <server cwd>/.jira-attachments/<ISSUE_KEY>/)"
+            ),
+            default=None,
+        ),
+    ] = None,
+) -> str:
+    """Save a Jira issue's attachments to local disk.
+
+    Changes nothing in Jira. Streams files to disk (no content in the response),
+    never overwrites an existing file (saves as 'name (1).ext' with renamed_from),
+    refuses paths outside the server working directory, and applies a 50 MB
+    per-file size cap (override with JIRA_SAVE_ATTACHMENTS_MAX_BYTES env var).
+
+    Returns:
+        JSON: {issue_key, saved: [{filename, path, size, renamed_from?}],
+        skipped: [{filename, reason}], failed: [{filename, error}],
+        available?: [{filename, size}]}
+    """
+    from fastmcp.exceptions import ToolError
+
+    jira = await get_jira_fetcher(ctx)
+    try:
+        result = await run_jira_fetcher_call(
+            jira.save_issue_attachments,
+            issue_key=issue_key,
+            target_dir=target_dir,
+            filenames=filenames,
+        )
+    except ValueError as e:
+        raise ToolError(str(e)) from e
+    return json.dumps(result, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
+    tags={"jira", "read", "toolset:jira_attachments"},
     annotations={"title": "Download Attachments", "readOnlyHint": True},
 )
 async def download_attachments(
