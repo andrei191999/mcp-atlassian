@@ -354,3 +354,20 @@ On Server/DC, transition assignee fields must use `{"name": ...}` not `accountId
 1. Ensure the helpers and `_WIN_RESERVED` regex survive upstream changes to `attachments.py`.
 2. Verify `save_attachments` tool is placed before `download_attachments` in `servers/jira.py`.
 3. Run `uv run pytest tests/unit/jira/test_save_attachments.py tests/unit/servers/test_jira_write_meta.py`.
+
+---
+
+## Patch 19 — D22: Send worklog time as Jira string, validate input
+
+**Linear:** D22 (2.3.0 plan item)
+**Files changed:**
+- `src/mcp_atlassian/jira/worklog.py` — `_parse_time_spent` validates and returns the string; `add_worklog` sends `timeSpent` as string (not `timeSpentSeconds`); `_normalise_started` helper normalises ISO dates to Jira's `yyyy-MM-dd'T'HH:mm:ss.SSSZ` format
+- `tests/unit/jira/test_worklog.py` — 5 new D22 tests; 8 existing tests updated
+
+**Rationale:**
+`"1.5h"` was silently logging 5 hours; `"90"` posted as 90 s; `"soon"` defaulted to 60 s. Sending `timeSpent` as a string lets Jira apply its working-day/week settings instead of our local constants.
+
+**Re-applying on upstream upgrade:**
+1. Check `_parse_time_spent` — must validate and return the string.
+2. Check `add_worklog` — `worklog_data["timeSpent"]`, not `"timeSpentSeconds"`.
+3. Run `uv run pytest tests/unit/jira/test_worklog.py`.
