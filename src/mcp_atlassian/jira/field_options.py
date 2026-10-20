@@ -186,7 +186,9 @@ class FieldOptionsMixin(JiraClient):
             all_issue_types = self.get_project_issue_types(project_key)
             issue_type_id = None
             for it in all_issue_types:
-                if it.get("name", "").lower() == issue_type.lower():
+                if it.get("name", "").lower() == issue_type.lower() or str(
+                    it.get("id", "")
+                ) == issue_type:
                     issue_type_id = it.get("id")
                     break
 

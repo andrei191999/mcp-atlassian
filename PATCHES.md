@@ -200,6 +200,7 @@ Patch 6 made set-but-empty fail-safe, but any other unrecognised value (an unexp
 ## Patch 10 — D18: Transitions return the target status
 
 **Linear:** D18 (2.3.0 plan item)
+**Commit:** `922862c`
 **Files changed:**
 - `src/mcp_atlassian/jira/transitions.py` — handle `to` as a plain string (atlassian-python-api DC shape); cast `id` to `str`
 - `tests/unit/jira/test_transitions.py` — new test `test_get_available_transitions_library_shape`
@@ -211,3 +212,20 @@ Patch 6 made set-but-empty fail-safe, but any other unrecognised value (an unexp
 1. Check `get_available_transitions` in `jira/transitions.py` — ensure both the dict and string branches for `to` are present.
 2. Ensure `id` is cast to `str`.
 3. Run `uv run pytest tests/unit/jira/test_transitions.py`.
+
+---
+
+## Patch 11 — D19: get_field_options accepts an issue type ID
+
+**Linear:** D19 (2.3.0 plan item)
+**Files changed:**
+- `src/mcp_atlassian/jira/field_options.py` — match issue type by ID string in addition to name (L189)
+- `src/mcp_atlassian/servers/jira.py` — update `field_id` and `issue_type` parameter descriptions
+- `tests/unit/jira/test_field_options.py` — new test `test_options_server_dc_issue_type_by_id`
+
+**Rationale:**
+`jira_get_create_fields` and `jira_get_project_issue_types` return issue type IDs, but `get_field_options` only matched by name. Passing the numeric ID string (e.g. `"3"`) would silently return an empty list. The fix adds `or str(it.get("id", "")) == issue_type` to the name-comparison loop (2 LOC). Descriptions updated: `field_id` now notes that any DC create-screen field (e.g. `priority`) is accepted, not just custom fields; `issue_type` now says "name or ID". Behaviour for name matching is unchanged.
+
+**Re-applying on upstream upgrade:**
+1. Check `_get_field_options_server` in `jira/field_options.py` around the `issue_type_id` resolution loop — ensure the `or str(it.get("id", "")) == issue_type` clause is present.
+2. Run `uv run pytest tests/unit/jira/test_field_options.py`.

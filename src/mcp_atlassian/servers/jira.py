@@ -987,8 +987,8 @@ async def get_field_options(
     field_id: Annotated[
         str,
         Field(
-            description="Custom field ID (e.g., 'customfield_10001'). "
-            "Use jira_search_fields to find field IDs."
+            description="Field ID (custom or, on Server/DC, any field on the "
+            "create screen such as 'priority'). Use jira_search_fields to find IDs."
         ),
     ],
     context_id: Annotated[
@@ -1009,7 +1009,7 @@ async def get_field_options(
     issue_type: Annotated[
         str | None,
         Field(
-            description="Issue type name (required for Server/DC). Example: 'Bug'",
+            description="Issue type name or ID (required for Server/DC). Example: 'Bug' or '3'",
             default=None,
         ),
     ] = None,

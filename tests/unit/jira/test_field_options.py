@@ -447,6 +447,39 @@ class TestFieldOptionsMixin:
         )
         assert result == []
 
+    def test_options_server_dc_issue_type_by_id(self, mixin):
+        """D19: issue_type may be an ID string as returned by get_project_issue_types."""
+        mixin.config.is_cloud = False
+        mixin.get_project_issue_types = MagicMock(
+            return_value=[{"id": "3", "name": "Task"}]
+        )
+        mixin.jira.issue_createmeta_fieldtypes = MagicMock(
+            return_value={
+                "maxResults": 50,
+                "startAt": 0,
+                "total": 1,
+                "isLast": True,
+                "values": [
+                    {
+                        "fieldId": "priority",
+                        "allowedValues": [
+                            {"id": "1", "value": "High"},
+                            {"id": "2", "value": "Low"},
+                        ],
+                    },
+                ],
+            }
+        )
+
+        result = mixin.get_field_options(
+            "priority", project_key="TEST", issue_type="3"
+        )
+        assert len(result) == 2
+        assert result[0].value == "High"
+        mixin.jira.issue_createmeta_fieldtypes.assert_called_once_with(
+            project="TEST", issue_type_id="3", start=0, limit=50
+        )
+
     def test_options_server_pagination(self, mixin):
         """Field on second page of createmeta results."""
         mixin.config.is_cloud = False
