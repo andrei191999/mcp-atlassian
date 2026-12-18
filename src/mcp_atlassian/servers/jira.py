@@ -314,6 +314,37 @@ async def get_user_profile(
 
 @jira_mcp.tool(
     tags={"jira", "read", "toolset:jira_users"},
+    annotations={"title": "Current Jira User", "readOnlyHint": True},
+)
+async def whoami(
+    ctx: Context,
+    include_email: Annotated[
+        bool,
+        Field(description="Include the email address in the result (default true)."),
+    ] = True,
+) -> str:
+    """
+    Return a compact profile of the currently authenticated Jira user.
+
+    Args:
+        ctx: The FastMCP context.
+        include_email: Whether to include the email address (default True).
+
+    Returns:
+        JSON string with name, key, account_id, display_name, email and active.
+
+    Raises:
+        ValueError: If the Jira client is not configured or available.
+    """
+    jira = await get_jira_fetcher(ctx)
+    user = await run_jira_fetcher_call(jira.get_current_user)
+    if not include_email:
+        user = {k: v for k, v in user.items() if k != "email"}
+    return json.dumps(user, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
+    tags={"jira", "read", "toolset:jira_users"},
     annotations={"title": "Search Assignable Users", "readOnlyHint": True},
 )
 async def search_assignable_users(
@@ -582,9 +613,9 @@ async def get_issue(
                 "You may also provide a single field as a string (e.g., 'duedate'). "
                 "Use '*all' for all fields (including custom fields), or omit for essential fields only."
             ),
-            default=",".join(DEFAULT_READ_JIRA_FIELDS),
+            default=",".join(sorted(DEFAULT_READ_JIRA_FIELDS)),
         ),
-    ] = ",".join(DEFAULT_READ_JIRA_FIELDS),
+    ] = ",".join(sorted(DEFAULT_READ_JIRA_FIELDS)),
     expand: Annotated[
         str | None,
         Field(
@@ -778,9 +809,9 @@ async def search(
                 "(Optional) Comma-separated fields to return in the results. "
                 "Use '*all' for all fields, or specify individual fields like 'summary,status,assignee,priority'"
             ),
-            default=",".join(DEFAULT_READ_JIRA_FIELDS),
+            default=",".join(sorted(DEFAULT_READ_JIRA_FIELDS)),
         ),
-    ] = ",".join(DEFAULT_READ_JIRA_FIELDS),
+    ] = ",".join(sorted(DEFAULT_READ_JIRA_FIELDS)),
     limit: Annotated[
         int,
         Field(description="Maximum number of results (1-50)", default=10, ge=1),
@@ -1250,6 +1281,59 @@ async def save_attachments(
 
 
 @jira_mcp.tool(
+    tags={"jira", "write", "toolset:jira_attachments"},
+    annotations={"title": "Upload Attachment", "destructiveHint": False},
+    meta=WRITE_TOOL_META,
+)
+@check_write_access
+async def upload_attachment(
+    ctx: Context,
+    issue_key: Annotated[
+        str,
+        Field(
+            description="Jira issue key (e.g., 'PROJ-123')",
+            pattern=ISSUE_KEY_PATTERN,
+        ),
+    ],
+    file_paths: Annotated[
+        list[str],
+        Field(
+            description=(
+                "Paths of local files to upload (1-20), relative to the server "
+                "working directory"
+            ),
+            min_length=1,
+            max_length=20,
+        ),
+    ],
+) -> str:
+    """Upload local files to a Jira issue as attachments.
+
+    Each file must be a regular file inside the server working directory. Paths
+    outside it, symlinks/junctions, and any path with a dot-prefixed component
+    (.env, .git/, .ssh/, .claude/, .jira-attachments/, ...) are refused, as are
+    files over 50 MB (override with JIRA_UPLOAD_ATTACHMENTS_MAX_BYTES env var).
+    Failures are reported per file; success is true only if every file uploaded.
+
+    Returns:
+        JSON: {success, issue_key, total, uploaded: [{filename, size, id}],
+        failed: [{filename, error}]}
+    """
+    from fastmcp.exceptions import ToolError
+
+    jira = await get_jira_fetcher(ctx)
+    try:
+        result = await run_jira_fetcher_call(
+            jira.upload_attachments,
+            issue_key=issue_key,
+            file_paths=file_paths,
+        )
+    except ValueError as e:
+        raise ToolError(str(e)) from e
+    return json.dumps(result, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
     tags={"jira", "read", "toolset:jira_attachments"},
     annotations={"title": "Download Attachments", "readOnlyHint": True},
 )
@@ -1602,9 +1686,9 @@ async def get_board_issues(
                 "Use '*all' for all fields, or specify individual "
                 "fields like 'summary,status,assignee,priority'"
             ),
-            default=",".join(DEFAULT_READ_JIRA_FIELDS),
+            default=",".join(sorted(DEFAULT_READ_JIRA_FIELDS)),
         ),
-    ] = ",".join(DEFAULT_READ_JIRA_FIELDS),
+    ] = ",".join(sorted(DEFAULT_READ_JIRA_FIELDS)),
     start_at: Annotated[
         int,
         Field(description="Starting index for pagination (0-based)", default=0, ge=0),
@@ -1707,9 +1791,9 @@ async def get_sprint_issues(
                 "Use '*all' for all fields, or specify individual "
                 "fields like 'summary,status,assignee,priority'"
             ),
-            default=",".join(DEFAULT_READ_JIRA_FIELDS),
+            default=",".join(sorted(DEFAULT_READ_JIRA_FIELDS)),
         ),
-    ] = ",".join(DEFAULT_READ_JIRA_FIELDS),
+    ] = ",".join(sorted(DEFAULT_READ_JIRA_FIELDS)),
     start_at: Annotated[
         int,
         Field(description="Starting index for pagination (0-based)", default=0, ge=0),
@@ -2644,12 +2728,21 @@ async def link_to_epic(
         epic_key: The key of the epic to link to.
 
     Returns:
-        JSON string representing the updated issue object.
+        JSON string. On Server/DC: {"message", "issue_key", "epic_key"}.
+        On Cloud: the updated issue object.
 
     Raises:
         ValueError: If in read-only mode or Jira client unavailable.
     """
     jira = await get_jira_fetcher(ctx)
+    if not jira.config.is_cloud:
+        await run_jira_fetcher_call(jira.link_issue_to_epic_dc, issue_key, epic_key)
+        dc_result = {
+            "message": f"Issue {issue_key} has been linked to epic {epic_key}.",
+            "issue_key": issue_key,
+            "epic_key": epic_key,
+        }
+        return json.dumps(dc_result, indent=2, ensure_ascii=False)
     issue = jira.link_issue_to_epic(issue_key, epic_key)
     result = {
         "message": f"Issue {issue_key} has been linked to epic {epic_key}.",

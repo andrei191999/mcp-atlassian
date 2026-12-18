@@ -1,5 +1,8 @@
 """Tests for the Jira attachments module."""
 
+import os
+import subprocess
+import sys
 from pathlib import Path
 from unittest.mock import MagicMock, mock_open, patch
 
@@ -471,170 +474,463 @@ class TestAttachmentsMixin:
             assert result["failed"][0]["filename"] == "test1.txt"
             assert "No URL available" in result["failed"][0]["error"]
 
-    # Tests for upload_attachment method
+    # Tests for upload_attachment method (D24: hardened, single-open flow)
 
-    def test_upload_attachment_success(self, attachments_mixin: AttachmentsMixin):
-        """Test successful attachment upload."""
-        # Mock the Jira API response
-        mock_attachment_response = {
-            "id": "12345",
-            "filename": "test_file.txt",
-            "size": 100,
-        }
-        attachments_mixin.jira.add_attachment.return_value = mock_attachment_response
+    @pytest.fixture
+    def upload_env(
+        self,
+        attachments_mixin: AttachmentsMixin,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ) -> AttachmentsMixin:
+        """Workspace rooted at tmp_path with a mocked add_attachment_object."""
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.delenv("JIRA_UPLOAD_ATTACHMENTS_MAX_BYTES", raising=False)
+        attachments_mixin.jira.add_attachment_object.return_value = [
+            {"id": "10042", "filename": "report.pdf"}
+        ]
+        return attachments_mixin
 
-        # Mock file operations
-        with (
-            # Pin the workspace so the absolute path resolves inside it — keeps
-            # validate_safe_path passing deterministically across Python versions
-            # (mocking os.path.abspath does not reach pathlib.Path.resolve on 3.13).
-            patch("os.getcwd", return_value="/absolute/path"),
-            patch("os.path.exists") as mock_exists,
-            patch("os.path.getsize") as mock_getsize,
-            patch("os.path.isabs") as mock_isabs,
-            patch("os.path.abspath") as mock_abspath,
-            patch("os.path.basename") as mock_basename,
-            patch("builtins.open", mock_open(read_data=b"test content")),
-        ):
-            mock_exists.return_value = True
-            mock_getsize.return_value = 100
-            mock_isabs.return_value = True
-            mock_abspath.return_value = "/absolute/path/test_file.txt"
-            mock_basename.return_value = "test_file.txt"
-
-            # Call the method
-            result = attachments_mixin.upload_attachment(
-                "TEST-123", "/absolute/path/test_file.txt"
-            )
-
-            # Assertions
-            assert result["success"] is True
-            assert result["issue_key"] == "TEST-123"
-            assert result["filename"] == "test_file.txt"
-            assert result["size"] == 100
-            assert result["id"] == "12345"
-            attachments_mixin.jira.add_attachment.assert_called_once_with(
-                issue_key="TEST-123", filename="/absolute/path/test_file.txt"
-            )
-
-    def test_upload_attachment_relative_path(
-        self, attachments_mixin: AttachmentsMixin, tmp_path: Path
+    def test_upload_attachment_success_dc_list_response(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
     ):
-        """A relative path inside the workspace resolves and uploads."""
-        mock_attachment_response = {
-            "id": "12345",
-            "filename": "test_file.txt",
-            "size": 100,
+        """DC returns a list; id is read from the first element."""
+        (tmp_path / "report.pdf").write_bytes(b"pdf-bytes")
+        seen: dict = {}
+
+        def fake_add(issue_key, attachment):
+            seen["key"] = issue_key
+            seen["mode"] = attachment.mode
+            seen["closed"] = attachment.closed
+            seen["data"] = attachment.read()
+            return [{"id": "10042", "filename": "report.pdf"}]
+
+        upload_env.jira.add_attachment_object.side_effect = fake_add
+
+        result = upload_env.upload_attachments("PROJ-1", ["report.pdf"])
+
+        upload_env.jira.add_attachment_object.assert_called_once()
+        upload_env.jira.add_attachment.assert_not_called()
+        assert seen == {
+            "key": "PROJ-1",
+            "mode": "rb",
+            "closed": False,
+            "data": b"pdf-bytes",
         }
-        attachments_mixin.jira.add_attachment.return_value = mock_attachment_response
-
-        (tmp_path / "test_file.txt").write_bytes(b"test content")
-        resolved = str((tmp_path / "test_file.txt").resolve())
-
-        with patch("os.getcwd", return_value=str(tmp_path)):
-            result = attachments_mixin.upload_attachment("TEST-123", "test_file.txt")
-
         assert result["success"] is True
-        attachments_mixin.jira.add_attachment.assert_called_once_with(
-            issue_key="TEST-123", filename=resolved
-        )
+        assert result["issue_key"] == "PROJ-1"
+        assert result["uploaded"] == [
+            {"filename": "report.pdf", "size": 9, "id": "10042"}
+        ]
+        assert result["failed"] == []
+
+    def test_upload_attachment_single_dict_response(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        """Cloud-style dict response: id read from the dict."""
+        (tmp_path / "a.txt").write_bytes(b"x")
+        upload_env.jira.add_attachment_object.return_value = {"id": "777"}
+        result = upload_env.upload_attachment("PROJ-1", "a.txt")
+        assert result["success"] is True
+        assert result["id"] == "777"
+        assert result["filename"] == "a.txt"
+        assert result["size"] == 1
+
+    def test_upload_attachment_absolute_path_inside_cwd(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "sub" / "a.txt").write_bytes(b"x")
+        result = upload_env.upload_attachment("PROJ-1", str(tmp_path / "sub" / "a.txt"))
+        assert result["success"] is True
 
     def test_upload_attachment_no_issue_key(self, attachments_mixin: AttachmentsMixin):
-        """Test attachment upload with no issue key."""
         result = attachments_mixin.upload_attachment("", "/path/to/file.txt")
-
-        # Assertions
         assert result["success"] is False
         assert "No issue key provided" in result["error"]
-        attachments_mixin.jira.add_attachment.assert_not_called()
+        attachments_mixin.jira.add_attachment_object.assert_not_called()
 
     def test_upload_attachment_no_file_path(self, attachments_mixin: AttachmentsMixin):
-        """Test attachment upload with no file path."""
-        result = attachments_mixin.upload_attachment("TEST-123", "")
-
-        # Assertions
+        result = attachments_mixin.upload_attachment("PROJ-1", "")
         assert result["success"] is False
         assert "No file path provided" in result["error"]
-        attachments_mixin.jira.add_attachment.assert_not_called()
+        attachments_mixin.jira.add_attachment_object.assert_not_called()
 
-    def test_upload_attachment_file_not_found(
-        self, attachments_mixin: AttachmentsMixin
+    def test_upload_attachment_file_not_found(self, upload_env: AttachmentsMixin):
+        result = upload_env.upload_attachment("PROJ-1", "missing.txt")
+        assert result["success"] is False
+        assert "missing.txt" in result["error"]
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    def test_upload_attachment_api_error(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
     ):
-        """Test attachment upload when file doesn't exist."""
-        # Mock file operations
-        with (
-            patch("os.getcwd", return_value="/absolute/path"),
-            patch("os.path.exists") as mock_exists,
-            patch("os.path.isabs") as mock_isabs,
-            patch("os.path.abspath") as mock_abspath,
-            patch("builtins.open", mock_open(read_data=b"test content")),
-        ):
-            mock_exists.return_value = False
-            mock_isabs.return_value = True
-            mock_abspath.return_value = "/absolute/path/test_file.txt"
+        (tmp_path / "a.txt").write_bytes(b"x")
+        upload_env.jira.add_attachment_object.side_effect = Exception("API Error")
+        result = upload_env.upload_attachment("PROJ-1", "a.txt")
+        assert result["success"] is False
+        assert "API Error" in result["error"]
 
-            result = attachments_mixin.upload_attachment(
-                "TEST-123", "/absolute/path/test_file.txt"
+    def test_upload_attachment_no_response(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        (tmp_path / "a.txt").write_bytes(b"x")
+        upload_env.jira.add_attachment_object.return_value = None
+        result = upload_env.upload_attachment("PROJ-1", "a.txt")
+        assert result["success"] is False
+        assert "Failed to upload attachment" in result["error"]
+
+    def test_upload_attachment_rejects_outside_cwd_and_cross_drive(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        """Traversal, outside-absolute and cross-drive paths fail per file."""
+        workspace = tmp_path / "ws"
+        workspace.mkdir()
+        (tmp_path / "secret.txt").write_bytes(b"secret")
+        os.chdir(workspace)
+
+        candidates = ["../secret.txt", str(tmp_path / "secret.txt")]
+        if sys.platform == "win32":
+            current = os.path.splitdrive(str(tmp_path))[0].upper()
+            other = next(d for d in ("Z:", "Y:", "X:") if d != current)
+            candidates.append(other + "\\other.txt")
+
+        result = upload_env.upload_attachments("PROJ-1", candidates)
+
+        assert result["success"] is False
+        assert result["uploaded"] == []
+        assert len(result["failed"]) == len(candidates)
+        for failure in result["failed"]:
+            assert "outside the working directory" in failure["error"]
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    def test_upload_attachment_rejects_cwd_itself(self, upload_env: AttachmentsMixin):
+        result = upload_env.upload_attachment("PROJ-1", ".")
+        assert result["success"] is False
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    def test_upload_attachment_rejects_symlink_escape(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_bytes(b"secret")
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        os.chdir(ws)
+        try:
+            os.symlink(outside / "secret.txt", ws / "link.txt")
+            os.symlink(outside, ws / "linkdir", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlink creation not permitted")
+
+        result = upload_env.upload_attachments(
+            "PROJ-1", ["link.txt", "linkdir/secret.txt"]
+        )
+
+        assert result["success"] is False
+        assert len(result["failed"]) == 2
+        for failure in result["failed"]:
+            assert "ymlink" in failure["error"] or "eparse" in failure["error"]
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="junctions are Windows-only")
+    def test_upload_attachment_rejects_junction_escape(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        outside = tmp_path / "outside"
+        outside.mkdir()
+        (outside / "secret.txt").write_bytes(b"secret")
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        os.chdir(ws)
+        proc = subprocess.run(
+            ["cmd", "/c", "mklink", "/J", str(ws / "junc"), str(outside)],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0:
+            pytest.skip(f"junction creation failed: {proc.stderr or proc.stdout}")
+
+        result = upload_env.upload_attachment("PROJ-1", "junc/secret.txt")
+
+        assert result["success"] is False
+        assert "eparse" in result["error"] or "ymlink" in result["error"]
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    def test_upload_attachment_rejects_symlink_before_open(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        """The file is never opened when validation fails."""
+        outside = tmp_path / "outside.txt"
+        outside.write_bytes(b"secret")
+        ws = tmp_path / "ws"
+        ws.mkdir()
+        os.chdir(ws)
+        try:
+            os.symlink(outside, ws / "link.txt")
+        except (OSError, NotImplementedError):
+            pytest.skip("symlink creation not permitted")
+        with patch("builtins.open") as mock_open_fn:
+            result = upload_env.upload_attachment("PROJ-1", "link.txt")
+        assert result["success"] is False
+        mock_open_fn.assert_not_called()
+
+    def test_upload_attachment_rejects_dotfiles_and_dotdirs(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        paths = [
+            ".env",
+            ".env.local",
+            ".git/config",
+            ".claude/settings.local.json",
+            "nested/.ssh/id_rsa",
+            ".jira-attachments/PROJ-1/a.txt",
+        ]
+        for rel in paths:
+            target = tmp_path / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"data")
+
+        result = upload_env.upload_attachments("PROJ-1", paths)
+
+        assert result["success"] is False
+        assert result["uploaded"] == []
+        assert len(result["failed"]) == len(paths)
+        for failure in result["failed"]:
+            assert "dotfile policy" in failure["error"]
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    def test_upload_attachment_rejects_dotfile_via_absolute_and_dot_segments(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        (tmp_path / ".env").write_bytes(b"x")
+        (tmp_path / "sub").mkdir()
+        for path in (str(tmp_path / ".env"), "sub/../.env", "./.env"):
+            result = upload_env.upload_attachment("PROJ-1", path)
+            assert result["success"] is False, path
+            assert "dotfile policy" in result["error"], path
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="8.3 names are Windows-only")
+    def test_upload_attachment_rejects_dotdir_via_short_name(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        """A dot-directory reached through its 8.3 short name is still rejected."""
+        import ctypes
+
+        d = tmp_path / ".hiddendirectory"
+        d.mkdir()
+        (d / "a.txt").write_bytes(b"x")
+        buf = ctypes.create_unicode_buffer(260)
+        if not ctypes.windll.kernel32.GetShortPathNameW(str(d), buf, 260):
+            pytest.skip("8.3 short names unavailable")
+        short = os.path.basename(buf.value)
+        if short.startswith(".") or short.lower() == d.name.lower():
+            pytest.skip("no distinct short name generated")
+        result = upload_env.upload_attachment("PROJ-1", f"{short}/a.txt")
+        assert result["success"] is False
+        assert "dotfile policy" in result["error"]
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @staticmethod
+    def _short_name(path: Path) -> str:
+        """Return the 8.3 short component for *path* or skip the test."""
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(260)
+        if not ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, 260):
+            pytest.skip("8.3 short names unavailable")
+        short = os.path.basename(buf.value)
+        if "~" not in short:
+            pytest.skip("8.3 short names disabled on this volume")
+        return short
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="NTFS streams are Windows-only")
+    def test_upload_attachment_rejects_ntfs_stream_syntax_on_dotfile(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        """`ENV~1::$DATA` must not reach `.env` through the short name."""
+        dotfile = tmp_path / ".env"
+        dotfile.write_bytes(b"SECRET=1")
+        short = self._short_name(dotfile)
+
+        result = upload_env.upload_attachment("PROJ-1", f"{short}::$DATA")
+
+        assert result["success"] is False
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="NTFS streams are Windows-only")
+    def test_upload_attachment_rejects_ntfs_stream_syntax_on_dotdir(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        """`GITDIR~1::$INDEX_ALLOCATION\\config` must not reach a dot-directory."""
+        d = tmp_path / ".gitdirectory"
+        d.mkdir()
+        (d / "config").write_bytes(b"x")
+        short = self._short_name(d)
+
+        for payload in (
+            f"{short}::$INDEX_ALLOCATION\\config",
+            f"{short}:$I30:$INDEX_ALLOCATION\\config",
+        ):
+            result = upload_env.upload_attachment("PROJ-1", payload)
+            assert result["success"] is False, payload
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="NTFS streams are Windows-only")
+    def test_upload_attachment_rejects_stream_syntax_on_plain_file(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        (tmp_path / "ok.txt").write_bytes(b"x")
+        result = upload_env.upload_attachment("PROJ-1", "ok.txt::$DATA")
+        assert result["success"] is False
+        assert "stream" in result["error"].lower()
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="device names are Windows-only")
+    def test_upload_attachment_rejects_reserved_device_names(
+        self, upload_env: AttachmentsMixin
+    ):
+        for name in ("CON", "nul.txt", "COM1", "sub/LPT1.log"):
+            result = upload_env.upload_attachment("PROJ-1", name)
+            assert result["success"] is False, name
+            assert "reserved" in result["error"].lower(), name
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="final path is Windows-only")
+    def test_upload_attachment_rejects_when_final_handle_path_is_dotfile(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        """If the opened handle resolves to a dot path, the upload is refused."""
+        (tmp_path / "a.txt").write_bytes(b"x")
+        with patch(
+            "mcp_atlassian.jira.attachments._win_final_path",
+            return_value=str(tmp_path / ".env"),
+        ):
+            result = upload_env.upload_attachment("PROJ-1", "a.txt")
+        assert result["success"] is False
+        assert "dotfile policy" in result["error"]
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="final path is Windows-only")
+    def test_upload_attachment_rejects_when_final_handle_path_escapes_cwd(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        (tmp_path / "a.txt").write_bytes(b"x")
+        outside = tmp_path.parent / "elsewhere.txt"
+        with patch(
+            "mcp_atlassian.jira.attachments._win_final_path",
+            return_value=str(outside),
+        ):
+            result = upload_env.upload_attachment("PROJ-1", "a.txt")
+        assert result["success"] is False
+        assert "outside the working directory" in result["error"]
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    def test_upload_attachment_rejects_directory_and_oversized_file(
+        self,
+        upload_env: AttachmentsMixin,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        (tmp_path / "adir").mkdir()
+        (tmp_path / "big.bin").write_bytes(b"x" * 11)
+        (tmp_path / "ok.bin").write_bytes(b"x" * 10)
+        monkeypatch.setenv("JIRA_UPLOAD_ATTACHMENTS_MAX_BYTES", "10")
+
+        result = upload_env.upload_attachments("PROJ-1", ["adir", "big.bin"])
+
+        assert result["success"] is False
+        assert len(result["failed"]) == 2
+        assert "regular file" in result["failed"][0]["error"]
+        assert "exceeds" in result["failed"][1]["error"]
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+        # Boundary: exactly at the cap is allowed.
+        assert upload_env.upload_attachment("PROJ-1", "ok.bin")["success"] is True
+
+    def test_upload_attachment_invalid_max_bytes_env_uses_default(
+        self,
+        upload_env: AttachmentsMixin,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+    ):
+        (tmp_path / "a.txt").write_bytes(b"x")
+        for bad in ("abc", "0", "-5"):
+            monkeypatch.setenv("JIRA_UPLOAD_ATTACHMENTS_MAX_BYTES", bad)
+            assert upload_env.upload_attachment("PROJ-1", "a.txt")["success"] is True
+
+    def test_upload_attachment_rejects_inode_mismatch(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        """If the opened file is not the one lstat'ed (swap race), it is refused."""
+        (tmp_path / "a.txt").write_bytes(b"x")
+        real_fstat = os.fstat
+
+        def swapped_fstat(fd):
+            st = real_fstat(fd)
+            return os.stat_result(
+                (
+                    st.st_mode,
+                    st.st_ino + 1,
+                    st.st_dev,
+                    st.st_nlink,
+                    st.st_uid,
+                    st.st_gid,
+                    st.st_size,
+                    int(st.st_atime),
+                    int(st.st_mtime),
+                    int(st.st_ctime),
+                )
             )
 
-            # Assertions
-            assert result["success"] is False
-            assert "File not found" in result["error"]
-            attachments_mixin.jira.add_attachment.assert_not_called()
+        with patch("os.fstat", swapped_fstat):
+            result = upload_env.upload_attachment("PROJ-1", "a.txt")
 
-    def test_upload_attachment_api_error(self, attachments_mixin: AttachmentsMixin):
-        """Test attachment upload with an API error."""
-        # Mock the Jira API to raise an exception
-        attachments_mixin.jira.add_attachment.side_effect = Exception("API Error")
+        assert result["success"] is False
+        assert "changed" in result["error"]
+        upload_env.jira.add_attachment_object.assert_not_called()
 
-        # Mock file operations
-        with (
-            patch("os.getcwd", return_value="/absolute/path"),
-            patch("os.path.exists") as mock_exists,
-            patch("os.path.isabs") as mock_isabs,
-            patch("os.path.abspath") as mock_abspath,
-            patch("os.path.basename") as mock_basename,
-            patch("builtins.open", mock_open(read_data=b"test content")),
-        ):
-            mock_exists.return_value = True
-            mock_isabs.return_value = True
-            mock_abspath.return_value = "/absolute/path/test_file.txt"
-            mock_basename.return_value = "test_file.txt"
+    def test_upload_attachment_closes_handle(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        (tmp_path / "a.txt").write_bytes(b"x")
+        handles = []
+        upload_env.jira.add_attachment_object.side_effect = (
+            lambda issue_key, attachment: handles.append(attachment) or {"id": "1"}
+        )
+        upload_env.upload_attachment("PROJ-1", "a.txt")
+        assert handles[0].closed is True
 
-            result = attachments_mixin.upload_attachment(
-                "TEST-123", "/absolute/path/test_file.txt"
-            )
+    def test_upload_attachments_partial_and_total_failure_success_flag(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        (tmp_path / "ok.txt").write_bytes(b"x")
 
-            # Assertions
-            assert result["success"] is False
-            assert "API Error" in result["error"]
+        partial = upload_env.upload_attachments("PROJ-1", ["ok.txt", "missing.txt"])
+        assert partial["success"] is False
+        assert len(partial["uploaded"]) == 1
+        assert len(partial["failed"]) == 1
 
-    def test_upload_attachment_no_response(self, attachments_mixin: AttachmentsMixin):
-        """Test attachment upload when API returns no response."""
-        # Mock the Jira API to return None
-        attachments_mixin.jira.add_attachment.return_value = None
+        total = upload_env.upload_attachments("PROJ-1", ["missing.txt"])
+        assert total["success"] is False
+        assert total["uploaded"] == []
+        assert len(total["failed"]) == 1
 
-        # Mock file operations
-        with (
-            patch("os.getcwd", return_value="/absolute/path"),
-            patch("os.path.exists") as mock_exists,
-            patch("os.path.isabs") as mock_isabs,
-            patch("os.path.abspath") as mock_abspath,
-            patch("os.path.basename") as mock_basename,
-            patch("builtins.open", mock_open(read_data=b"test content")),
-        ):
-            mock_exists.return_value = True
-            mock_isabs.return_value = True
-            mock_abspath.return_value = "/absolute/path/test_file.txt"
-            mock_basename.return_value = "test_file.txt"
+        ok = upload_env.upload_attachments("PROJ-1", ["ok.txt"])
+        assert ok["success"] is True
 
-            result = attachments_mixin.upload_attachment(
-                "TEST-123", "/absolute/path/test_file.txt"
-            )
+    def test_upload_attachments_rejects_more_than_20_files(
+        self, upload_env: AttachmentsMixin
+    ):
+        with pytest.raises(ValueError, match="20"):
+            upload_env.upload_attachments("PROJ-1", [f"f{i}.txt" for i in range(21)])
+        upload_env.jira.add_attachment_object.assert_not_called()
 
-            # Assertions
-            assert result["success"] is False
-            assert "Failed to upload attachment" in result["error"]
+    def test_upload_attachments_empty_list_raises(self, upload_env: AttachmentsMixin):
+        with pytest.raises(ValueError):
+            upload_env.upload_attachments("PROJ-1", [])
 
     # Tests for upload_attachments method
 
@@ -726,9 +1022,8 @@ class TestAttachmentsMixin:
             result = attachments_mixin.upload_attachments("TEST-123", file_paths)
 
             # Assertions
-            assert (
-                result["success"] is True
-            )  # Overall success is True even with partial failures
+            # D24: any per-file failure makes the overall result unsuccessful
+            assert result["success"] is False
             assert result["issue_key"] == "TEST-123"
             assert result["total"] == 3
             assert len(result["uploaded"]) == 2
@@ -751,12 +1046,8 @@ class TestAttachmentsMixin:
 
     def test_upload_attachments_empty_list(self, attachments_mixin: AttachmentsMixin):
         """Test upload with an empty list of file paths."""
-        # Call the method with an empty list
-        result = attachments_mixin.upload_attachments("TEST-123", [])
-
-        # Assertions
-        assert result["success"] is False
-        assert "No file paths provided" in result["error"]
+        with pytest.raises(ValueError, match="No file paths provided"):
+            attachments_mixin.upload_attachments("TEST-123", [])
 
     def test_upload_attachments_no_issue_key(self, attachments_mixin: AttachmentsMixin):
         """Test upload with no issue key provided."""

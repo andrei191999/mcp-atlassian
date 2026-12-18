@@ -2,6 +2,7 @@
 
 import json
 import logging
+import os
 from collections.abc import AsyncGenerator
 from contextlib import asynccontextmanager
 from typing import Any
@@ -511,6 +512,8 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
         update_proforma_form_answers,
         update_sprint,
         update_version,
+        upload_attachment,
+        whoami,
     )
 
     jira_sub_mcp = FastMCP(name="TestJiraSubMCP")
@@ -550,6 +553,7 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
     jira_sub_mcp.add_tool(get_link_types)
     jira_sub_mcp.add_tool(get_user_profile)
     jira_sub_mcp.add_tool(search_assignable_users)
+    jira_sub_mcp.add_tool(whoami)
     jira_sub_mcp.add_tool(create_issue)
     jira_sub_mcp.add_tool(create_customer_request)
     jira_sub_mcp.add_tool(batch_create_issues)
@@ -560,6 +564,7 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
     jira_sub_mcp.add_tool(move_issue)
     jira_sub_mcp.add_tool(move_issues_to_backlog)
     jira_sub_mcp.add_tool(add_comment)
+    jira_sub_mcp.add_tool(upload_attachment)
     jira_sub_mcp.add_tool(edit_comment)
     jira_sub_mcp.add_tool(add_worklog)
     jira_sub_mcp.add_tool(link_to_epic)
@@ -1211,6 +1216,46 @@ async def test_get_user_profile_tool_not_found(jira_client, mock_jira_fetcher):
     assert "error" in result_data
     assert "not found" in result_data["error"]
     assert result_data["user_identifier"] == "nonexistent@example.com"
+
+
+@pytest.mark.anyio
+async def test_whoami_tool_returns_compact_user(jira_client, mock_jira_fetcher):
+    """Test the whoami tool returns the compact current-user JSON."""
+    expected = {
+        "name": "jdoe",
+        "key": "JIRAUSER10000",
+        "account_id": None,
+        "display_name": "J Doe",
+        "email": "jdoe@example.com",
+        "active": True,
+    }
+    mock_jira_fetcher.get_current_user.return_value = expected
+
+    response = await jira_client.call_tool("jira_whoami", {})
+
+    mock_jira_fetcher.get_current_user.assert_called_once_with()
+    assert json.loads(response.content[0].text) == expected
+
+
+@pytest.mark.anyio
+async def test_whoami_tool_include_email_false_omits_email(
+    jira_client, mock_jira_fetcher
+):
+    """include_email=False drops the email key; other keys are unchanged."""
+    user = {
+        "name": "jdoe",
+        "key": "JIRAUSER10000",
+        "account_id": None,
+        "display_name": "J Doe",
+        "email": "jdoe@example.com",
+        "active": True,
+    }
+    mock_jira_fetcher.get_current_user.return_value = dict(user)
+
+    response = await jira_client.call_tool("jira_whoami", {"include_email": False})
+
+    expected = {k: v for k, v in user.items() if k != "email"}
+    assert json.loads(response.content[0].text) == expected
 
 
 @pytest.mark.anyio
@@ -4372,3 +4417,126 @@ async def test_jira_analysis_tools_return_structured_errors(
 
     assert content["success"] is False
     assert content["error"] == "service unavailable"
+
+
+@pytest.mark.parametrize(
+    "tool_name", ["get_issue", "search", "get_board_issues", "get_sprint_issues"]
+)
+@pytest.mark.anyio
+async def test_read_tool_fields_default_is_hash_seed_independent(tool_name):
+    """Regression test for #1662.
+
+    DEFAULT_READ_JIRA_FIELDS is a set; joining it without sorting first makes
+    the "fields" default of get_issue/search/get_board_issues/
+    get_sprint_issues depend on the interpreter's (randomised) hash seed. Two
+    worker processes of the same version then advertise two different tool
+    schemas for the same tool. MCP clients that fingerprint the tool catalog
+    (observed with GitHub Copilot CLI against a live deployment) treat that as
+    the catalog changing mid-session and abort the call, even though nothing
+    about the tool actually changed.
+
+    This spawns fresh interpreters with different PYTHONHASHSEED values -
+    exactly what differs between two worker processes of a real deployment -
+    and asserts they all print the same "fields" default. Without
+    `sorted(...)` around the join, this test fails intermittently depending on
+    which seeds happen to collide.
+    """
+    import subprocess
+    import sys
+
+    script = (
+        "import asyncio\n"
+        "import mcp_atlassian.servers.jira as s\n"
+        "async def main():\n"
+        "    t = {x.name: x for x in await s.jira_mcp.list_tools()}\n"
+        f"    print(t[{tool_name!r}].parameters['properties']['fields']['default'])\n"
+        "asyncio.run(main())\n"
+    )
+
+    seen_defaults = set()
+    for seed in ("0", "1", "2", "3"):
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            env={**os.environ, "PYTHONHASHSEED": seed},
+            capture_output=True,
+            text=True,
+            check=True,
+        )
+        seen_defaults.add(completed.stdout.strip())
+
+    assert len(seen_defaults) == 1, (
+        f"'{tool_name}' fields default differs by PYTHONHASHSEED: {seen_defaults}"
+    )
+
+
+@pytest.mark.anyio
+async def test_upload_attachment_tool_delegates(jira_client, mock_jira_fetcher):
+    """jira_upload_attachment passes keys/paths to upload_attachments."""
+    mock_jira_fetcher.upload_attachments.return_value = {
+        "success": True,
+        "issue_key": "PROJ-1",
+        "total": 1,
+        "uploaded": [{"filename": "a.txt", "size": 1, "id": "1"}],
+        "failed": [],
+    }
+    response = await jira_client.call_tool(
+        "jira_upload_attachment",
+        {"issue_key": "PROJ-1", "file_paths": ["a.txt"]},
+    )
+    mock_jira_fetcher.upload_attachments.assert_called_once_with(
+        issue_key="PROJ-1", file_paths=["a.txt"]
+    )
+    assert json.loads(response.content[0].text)["success"] is True
+
+
+@pytest.mark.anyio
+async def test_upload_attachment_tool_validation(jira_client, mock_jira_fetcher):
+    """Empty / >20 file_paths and fetcher ValueError surface as ToolError."""
+    for paths in ([], [f"f{i}.txt" for i in range(21)]):
+        with pytest.raises(ToolError):
+            await jira_client.call_tool(
+                "jira_upload_attachment",
+                {"issue_key": "PROJ-1", "file_paths": paths},
+            )
+    mock_jira_fetcher.upload_attachments.assert_not_called()
+
+    mock_jira_fetcher.upload_attachments.side_effect = ValueError("boom")
+    with pytest.raises(ToolError, match="boom"):
+        await jira_client.call_tool(
+            "jira_upload_attachment",
+            {"issue_key": "PROJ-1", "file_paths": ["a.txt"]},
+        )
+
+
+@pytest.mark.anyio
+async def test_upload_attachment_tool_rejects_invalid_issue_key(
+    jira_client, mock_jira_fetcher
+):
+    """A malformed issue_key is rejected before the fetcher is called."""
+    with pytest.raises(ToolError):
+        await jira_client.call_tool(
+            "jira_upload_attachment",
+            {"issue_key": "not a key", "file_paths": ["a.txt"]},
+        )
+    mock_jira_fetcher.upload_attachments.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_link_to_epic_tool_dc_returns_trimmed_reply(
+    jira_client, mock_jira_fetcher
+):
+    """On Server/DC the tool uses the Agile path and returns a trimmed reply."""
+    mock_jira_fetcher.config.is_cloud = False
+    mock_jira_fetcher.link_issue_to_epic_dc.return_value = {}
+
+    response = await jira_client.call_tool(
+        "jira_link_to_epic", {"issue_key": "PROJ-10", "epic_key": "PROJ-1"}
+    )
+
+    mock_jira_fetcher.link_issue_to_epic_dc.assert_called_once_with("PROJ-10", "PROJ-1")
+    mock_jira_fetcher.link_issue_to_epic.assert_not_called()
+    assert json.loads(response.content[0].text) == {
+        "message": "Issue PROJ-10 has been linked to epic PROJ-1.",
+        "issue_key": "PROJ-10",
+        "epic_key": "PROJ-1",
+    }

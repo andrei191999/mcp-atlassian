@@ -93,6 +93,59 @@ class TestUsersMixin:
         # Verify self.jira.myself was called
         users_mixin.jira.myself.assert_called_once()
 
+    def test_get_current_user_dc_compact_shape(self, users_mixin):
+        """get_current_user returns exactly the 6 compact keys."""
+        users_mixin.jira.myself = MagicMock(
+            return_value={
+                "name": "jdoe",
+                "key": "JIRAUSER10000",
+                "displayName": "J Doe",
+                "emailAddress": "jdoe@example.com",
+                "active": True,
+                "avatarUrls": {"48x48": "https://jira.example.com/a.png"},
+                "groups": {"size": 1, "items": [{"name": "jira-users"}]},
+                "applicationRoles": {"size": 1, "items": []},
+            }
+        )
+
+        result = users_mixin.get_current_user()
+
+        assert result == {
+            "name": "jdoe",
+            "key": "JIRAUSER10000",
+            "account_id": None,
+            "display_name": "J Doe",
+            "email": "jdoe@example.com",
+            "active": True,
+        }
+        assert set(result) == {
+            "name",
+            "key",
+            "account_id",
+            "display_name",
+            "email",
+            "active",
+        }
+
+    @pytest.mark.parametrize("status", [401, 429])
+    def test_get_current_user_propagates_http_error(self, users_mixin, status):
+        """HTTP errors propagate and are never swallowed into an empty dict."""
+        response = MagicMock()
+        response.status_code = status
+        users_mixin.jira.myself = MagicMock(
+            side_effect=requests.HTTPError(f"{status} error", response=response)
+        )
+
+        with pytest.raises(requests.HTTPError):
+            users_mixin.get_current_user()
+
+    def test_get_current_user_rejects_non_dict(self, users_mixin):
+        """A non-dict myself() payload raises ValueError."""
+        users_mixin.jira.myself = MagicMock(return_value="<html>")
+
+        with pytest.raises(ValueError):
+            users_mixin.get_current_user()
+
     def test_get_current_user_account_id_http_error_429(self, users_mixin):
         """Test that HTTP 429 is reported as a rate-limit validation error."""
         users_mixin._current_user_account_id = None

@@ -4,6 +4,10 @@ Patches applied on top of `upd/v0.23.1` (commit `5be93a04`), branch `upd/uni-335
 
 ---
 
+Patch numbers are stable identifiers referenced elsewhere and are not renumbered. Sections are listed in numeric order. Patch 18 is intentionally unassigned (the number was skipped; the D18 change is Patch 10).
+
+---
+
 ## Patch 1 — UNI-335: Write-tool confirmation meta
 
 **Linear:** UNI-335
@@ -284,6 +288,31 @@ Agents could not distinguish "nothing found" from "the call failed" — 14 mixin
 
 ---
 
+## Patch 14 — D15: jira_save_attachments
+
+**Linear:** D15 (2.3.0 plan item)
+**Commits:** `3109acd` (initial), `f051297` (security hardening r2), `ff7d86b` (security hardening r3), `996887c` (pre-Task-10 batch — lexical chain check), `304cb98` (lexical symlink walk, junction test), `0092a10` (reject external junction into cwd), `6801469` (validate issue_key, normpath lexical target)
+**Files changed:**
+- `src/mcp_atlassian/jira/attachments.py` — new helpers (`_safe_filename`, `_unique_path`, `_stream_to_path`, `_normalise_started`, `_check_no_symlinks_in_chain`, `_check_dir_safe`, `_publish_no_overwrite`) and `save_issue_attachments` mixin
+- `src/mcp_atlassian/servers/jira.py` — new `save_attachments` tool with `ToolError` for path violations; tagged `read`, no write meta
+- `tests/unit/jira/test_save_attachments.py` (new) — 20+ tests
+
+**Publish mechanism:** On success, `_stream_to_path` calls `_publish_no_overwrite(tmp, dest)`: on Windows `os.rename(tmp, dest)` (raises `FileExistsError` on collision); on POSIX `os.link(tmp, dest)` then `os.unlink(tmp)` (atomic, non-overwriting). On collision, a new unique name is chosen and retried up to 10 times.
+
+**Temp-file ownership:** `tempfile.mkstemp` returns an open fd; `(st_dev, st_ino)` are recorded before the fd is transferred to `os.fdopen`. The `finally` block compares `lstat` on the path against the recorded inode before unlinking — if they don't match, the temp file is NOT deleted (another process owns it).
+
+**Symlink/junction chain check:** `_check_no_symlinks_in_chain(cwd, lexical_target)` walks the LEXICAL (unresolved) path component-by-component from `cwd`, calling `os.lstat` on each component. Symlinks are rejected via `os.path.islink`; Windows reparse points (junctions) are rejected via `st.st_file_attributes & 0x400`. This check runs BEFORE `validate_safe_path` resolves away the symlinks, and again inside `_stream_to_path` before the temp file is created and before publish. `save_issue_attachments` now keeps the lexical target and passes it to `_stream_to_path`.
+
+**Residual path-swap race:** Between the second chain check (before temp creation) and the actual write, an ancestor directory could be swapped for a symlink by a local attacker. Full handle-anchored writes are out of scope for this tool.
+
+**Re-applying on upstream upgrade:**
+1. Ensure `_check_no_symlinks_in_chain` uses the LEXICAL path (not resolved).
+2. Ensure `save_issue_attachments` passes the unresolved `lexical` path to `_stream_to_path`.
+3. Check `_publish_no_overwrite` — Windows: `os.rename`; POSIX: `os.link` + `os.unlink`.
+4. Run `uv run pytest tests/unit/jira/test_save_attachments.py tests/unit/servers/test_jira_write_meta.py`.
+
+---
+
 ## Patch 15 — D20a: Report ignored fields and reject status in update
 
 **Linear:** D20a (2.3.0 plan item)
@@ -344,31 +373,6 @@ On Server/DC, transition assignee fields must use `{"name": ...}` not `accountId
 
 ---
 
-## Patch 14 — D15: jira_save_attachments
-
-**Linear:** D15 (2.3.0 plan item)
-**Commits:** `3109acd` (initial), `f051297` (security hardening r2), `ff7d86b` (security hardening r3), `996887c` (pre-Task-10 batch — lexical chain check), `304cb98` (lexical symlink walk, junction test), `0092a10` (reject external junction into cwd), `6801469` (validate issue_key, normpath lexical target)
-**Files changed:**
-- `src/mcp_atlassian/jira/attachments.py` — new helpers (`_safe_filename`, `_unique_path`, `_stream_to_path`, `_normalise_started`, `_check_no_symlinks_in_chain`, `_check_dir_safe`, `_publish_no_overwrite`) and `save_issue_attachments` mixin
-- `src/mcp_atlassian/servers/jira.py` — new `save_attachments` tool with `ToolError` for path violations; tagged `read`, no write meta
-- `tests/unit/jira/test_save_attachments.py` (new) — 20+ tests
-
-**Publish mechanism:** On success, `_stream_to_path` calls `_publish_no_overwrite(tmp, dest)`: on Windows `os.rename(tmp, dest)` (raises `FileExistsError` on collision); on POSIX `os.link(tmp, dest)` then `os.unlink(tmp)` (atomic, non-overwriting). On collision, a new unique name is chosen and retried up to 10 times.
-
-**Temp-file ownership:** `tempfile.mkstemp` returns an open fd; `(st_dev, st_ino)` are recorded before the fd is transferred to `os.fdopen`. The `finally` block compares `lstat` on the path against the recorded inode before unlinking — if they don't match, the temp file is NOT deleted (another process owns it).
-
-**Symlink/junction chain check:** `_check_no_symlinks_in_chain(cwd, lexical_target)` walks the LEXICAL (unresolved) path component-by-component from `cwd`, calling `os.lstat` on each component. Symlinks are rejected via `os.path.islink`; Windows reparse points (junctions) are rejected via `st.st_file_attributes & 0x400`. This check runs BEFORE `validate_safe_path` resolves away the symlinks, and again inside `_stream_to_path` before the temp file is created and before publish. `save_issue_attachments` now keeps the lexical target and passes it to `_stream_to_path`.
-
-**Residual path-swap race:** Between the second chain check (before temp creation) and the actual write, an ancestor directory could be swapped for a symlink by a local attacker. Full handle-anchored writes are out of scope for this tool.
-
-**Re-applying on upstream upgrade:**
-1. Ensure `_check_no_symlinks_in_chain` uses the LEXICAL path (not resolved).
-2. Ensure `save_issue_attachments` passes the unresolved `lexical` path to `_stream_to_path`.
-3. Check `_publish_no_overwrite` — Windows: `os.rename`; POSIX: `os.link` + `os.unlink`.
-4. Run `uv run pytest tests/unit/jira/test_save_attachments.py tests/unit/servers/test_jira_write_meta.py`.
-
----
-
 ## Patch 19 — D22: Send worklog time as Jira string, validate input
 
 **Linear:** D22 (2.3.0 plan item)
@@ -384,3 +388,85 @@ On Server/DC, transition assignee fields must use `{"name": ...}` not `accountId
 1. Check `_parse_time_spent` — must validate and return the string.
 2. Check `add_worklog` — `worklog_data["timeSpent"]`, not `"timeSpentSeconds"`.
 3. Run `uv run pytest tests/unit/jira/test_worklog.py`.
+
+---
+
+## Patch 20 — D23: Deterministic serialization of DEFAULT_READ_JIRA_FIELDS
+
+**Upstream:** cherry-pick of upstream commit `0a5d242` (PR #1685)
+**Commit:** `d47ae52`
+**Files changed:**
+- `src/mcp_atlassian/jira/issues.py` — serialize the default field set in sorted order
+- `src/mcp_atlassian/jira/search.py` — same, for search field defaults
+- `src/mcp_atlassian/servers/jira.py` — same, for tool-level defaults (descriptions are unchanged)
+- `tests/unit/jira/test_constants.py`, `tests/unit/jira/test_issues.py`, `tests/unit/jira/test_search.py`, `tests/unit/servers/test_jira_server.py` — ordering assertions
+
+**Rationale:**
+`DEFAULT_READ_JIRA_FIELDS` is a set, so joining it produced a different field string between processes (hash randomisation). That made the tool-schema fingerprint and default field strings differ between processes started with different `PYTHONHASHSEED` values, which makes diffs and tests flaky. The fields are now joined from `sorted(...)`. `attachment` is deliberately not part of the defaults and `get_project_versions` is untouched.
+
+**Re-applying on upstream upgrade:**
+1. If upstream already contains PR #1685, drop this patch.
+2. Otherwise grep for `",".join(DEFAULT_READ_JIRA_FIELDS)` (or equivalent) and wrap in `sorted(...)`.
+3. Run `uv run pytest tests/unit/jira/test_constants.py tests/unit/jira/test_issues.py tests/unit/jira/test_search.py tests/unit/servers/test_jira_server.py`.
+
+---
+
+## Patch 21 — D24: jira_upload_attachment (hardened local-file upload)
+
+**Commits:** `ef1c673` (tool + hardening), `8261ecd` (NTFS stream syntax rejection, final handle-path re-check)
+**Files changed:**
+- `src/mcp_atlassian/jira/attachments.py` — safe single-open upload helpers and `upload_attachment(s)` mixin methods; handles the Server/DC list-shaped upload response (id taken from the first element) and reports success correctly
+- `src/mcp_atlassian/servers/jira.py` — new `upload_attachment` tool, tagged `write`, `meta=WRITE_TOOL_META`, `@check_write_access`
+- `tests/unit/jira/test_attachments.py` — path-safety, size-cap, symlink/junction, Windows-hardening and response-shape tests
+- `tests/unit/servers/test_jira_server.py` — tool-level tests
+- `tests/unit/servers/test_jira_write_meta.py` — `EXPECTED_WRITE_COUNT` 25 -> 26
+- `tests/unit/utils/test_toolsets.py` — Jira tool count +1
+
+**Rationale:**
+Uploading a local file on behalf of an agent is a data-exfiltration risk, so the tool is deliberately strict:
+- Before the open: containment in the working directory, the dot-component policy (dotfiles and dot-directories blocked) and the symlink / Windows reparse-point (junction) chain walk all run on the lexical path.
+- The file is then opened once. After the open, `S_ISREG`, an `(ino, dev)` match and the size cap are checked on the handle (all platforms).
+- Windows only: the containment and dotfile policy are re-checked on the opened handle's final path (`GetFinalPathNameByHandleW`); 8.3 short names are expanded and then checked against the dotfile policy (not rejected outright); NTFS alternate data stream syntax and reserved device names are rejected.
+- Size is capped at 50 MiB by default (override with `JIRA_UPLOAD_ATTACHMENTS_MAX_BYTES`); at most 20 files per call.
+
+**Residual:** On POSIX, an ancestor directory swapped between the chain walk and the open is not caught (`O_NOFOLLOW` covers only the final component; exploiting this needs a concurrent same-user attacker). File growth after `fstat` is not capped while streaming. Hardlinks inside the working directory are not detected.
+
+**Re-applying on upstream upgrade:**
+1. If upstream adds its own upload tool, reconcile the path-safety rules rather than dropping them.
+2. Verify the new write tool still carries `meta=WRITE_TOOL_META` and `@check_write_access`; update `EXPECTED_WRITE_COUNT` and the toolset count if needed.
+3. Run `uv run pytest tests/unit/jira/test_attachments.py tests/unit/servers/test_jira_server.py tests/unit/servers/test_jira_write_meta.py tests/unit/utils/test_toolsets.py`.
+
+---
+
+## Patch 22 — D25: jira_whoami
+
+**Commits:** `7a6dc1f`, `38b1455` (optional `include_email` parameter)
+**Files changed:**
+- `src/mcp_atlassian/jira/users.py` — `get_current_user()` calls `myself()` and returns a compact dict (name, key, account_id, display_name, email, active); errors propagate
+- `src/mcp_atlassian/servers/jira.py` — new `whoami` read tool (`toolset:jira_users`) with one optional parameter, `include_email` (bool, default true); when false the `email` key is omitted. The parameter exists because zero-argument tools break OpenAI/LiteLLM gateways (every tool must have at least one input property, enforced by `test_schema_compatibility.py`)
+- `tests/unit/jira/test_users.py`, `tests/unit/servers/test_jira_server.py` — new tests
+- `tests/unit/utils/test_toolsets.py` — Jira tool count +1
+
+**Rationale:**
+Agents need to know which identity the server authenticates as (for "assigned to me" queries and for diagnosing permission errors) without fetching a full user object. The tool works on both Cloud (accountId) and Server/DC (name/key) and never swallows errors.
+
+**Re-applying on upstream upgrade:**
+1. Check `UsersMixin.get_current_user` and the `whoami` tool still exist; update the toolset tool count if needed.
+2. Run `uv run pytest tests/unit/jira/test_users.py tests/unit/servers/test_jira_server.py tests/unit/utils/test_toolsets.py`.
+
+---
+
+## Patch 23 — D26: DC-safe jira_link_to_epic via Agile REST API
+
+**Commits:** `7e0c75e`, `e4f8aa0` (key/issuetype hardening, docstring)
+**Files changed:**
+- `src/mcp_atlassian/jira/epics.py` — `link_issue_to_epic_dc()` validates both issue keys, checks the target is an Epic, then POSTs to `rest/agile/1.0/epic/{epic}/issue`; `link_issue_to_epic()` dispatches to it when not Cloud
+- `src/mcp_atlassian/servers/jira.py` — `link_to_epic` tool uses the DC path on non-Cloud instances
+- `tests/unit/jira/test_epics.py`, `tests/unit/servers/test_jira_server.py` — new tests
+
+**Rationale:**
+The generic path tried the `parent` field and guessed the Epic Link custom field, which fails or silently does nothing on Server/DC. On non-Cloud instances the Agile API is now used directly, with no field guessing, and HTTP errors propagate unchanged. Cloud behaviour is unchanged.
+
+**Re-applying on upstream upgrade:**
+1. Check that `link_issue_to_epic` still dispatches to `link_issue_to_epic_dc` when `config.is_cloud` is false, and that the `link_to_epic` tool does too.
+2. Run `uv run pytest tests/unit/jira/test_epics.py tests/unit/servers/test_jira_server.py`.

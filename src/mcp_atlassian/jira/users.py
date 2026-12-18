@@ -2,7 +2,7 @@
 
 import logging
 import re
-from typing import TYPE_CHECKING, TypeVar
+from typing import TYPE_CHECKING, Any, TypeVar
 
 from requests.exceptions import HTTPError
 from unidecode import unidecode
@@ -41,6 +41,28 @@ def normalize_text(text: str | None) -> str:
 
 class UsersMixin(JiraClient):
     """Mixin for Jira user operations."""
+
+    def get_current_user(self) -> dict[str, Any]:
+        """Get a compact profile of the authenticated user.
+
+        Returns:
+            Dict with name, key, account_id, display_name, email and active.
+
+        Raises:
+            ValueError: If the API response is not a JSON object.
+            HTTPError: Propagated from the Jira API (never swallowed).
+        """
+        data = self.jira.myself()
+        if not isinstance(data, dict):
+            raise ValueError("Unexpected response from Jira myself endpoint")
+        return {
+            "name": data.get("name"),
+            "key": data.get("key"),
+            "account_id": data.get("accountId"),
+            "display_name": data.get("displayName"),
+            "email": data.get("emailAddress"),
+            "active": data.get("active"),
+        }
 
     def get_current_user_account_id(self) -> str:
         """
