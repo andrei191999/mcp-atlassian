@@ -200,7 +200,7 @@ Patch 6 made set-but-empty fail-safe, but any other unrecognised value (an unexp
 ## Patch 10 — D18: Transitions return the target status
 
 **Linear:** D18 (2.3.0 plan item)
-**Commit:** `922862c`
+**Commit:** `b962ea2`
 **Files changed:**
 - `src/mcp_atlassian/jira/transitions.py` — handle `to` as a plain string (atlassian-python-api DC shape); cast `id` to `str`
 - `tests/unit/jira/test_transitions.py` — new test `test_get_available_transitions_library_shape`
@@ -218,7 +218,7 @@ Patch 6 made set-but-empty fail-safe, but any other unrecognised value (an unexp
 ## Patch 11 — D19: get_field_options accepts an issue type ID
 
 **Linear:** D19 (2.3.0 plan item)
-**Commit:** `21d7acf`
+**Commit:** `7a8cca1`
 **Files changed:**
 - `src/mcp_atlassian/jira/field_options.py` — match issue type by ID string in addition to name (L189)
 - `src/mcp_atlassian/servers/jira.py` — update `field_id` and `issue_type` parameter descriptions
@@ -236,7 +236,7 @@ Patch 6 made set-but-empty fail-safe, but any other unrecognised value (an unexp
 ## Patch 12 — D16: Surface read-tool errors instead of empty results
 
 **Linear:** D16 (2.3.0 plan item)
-**Commits:** `7905819` (implementation), `87e7864` (test gaps), `2c3ac18` (pre-Task-10 per-handler AST guard)
+**Commits:** `8060aea` (implementation), `3fc0995` (test gaps), `996887c` (pre-Task-10 per-handler AST guard), `304cb98` (lexical symlink walk, per-handler AST guard)
 **Files changed:**
 - `src/mcp_atlassian/utils/strict.py` (new) — `_STRICT_READS` ContextVar, `strict_reads()` context manager, `raise_if_strict(exc)` helper
 - `src/mcp_atlassian/servers/error_handling.py` — wrap read-tagged tools in `strict_reads()` before `handle_tool_errors`
@@ -267,7 +267,7 @@ Agents could not distinguish "nothing found" from "the call failed" — 14 mixin
 ## Patch 13 — D17: Compact components and projects by default
 
 **Linear:** D17 (2.3.0 plan item)
-**Commit:** `3081956`
+**Commit:** `f8700b0`
 **Files changed:**
 - `src/mcp_atlassian/utils/compact.py` (new) — `compact_components`, `compact_projects` pure helpers
 - `src/mcp_atlassian/servers/jira.py` — `get_project_components` and `get_all_projects` gain `verbose: bool = False`; compact applied after existing uppercase/filter loops
@@ -275,7 +275,7 @@ Agents could not distinguish "nothing found" from "the call failed" — 14 mixin
 - `tests/unit/servers/test_compact_tools.py` (new) — 4 server-level tests (default compact, verbose raw)
 
 **Rationale:**
-`get_project_components(BTX)` returns 87,621 chars (~22k tokens); compact reduces to ~5,800 (93% savings). `get_all_projects` reduces from 48,709 to ~14,500 chars (70%). Default is compact; `verbose=True` returns the full Jira objects unchanged.
+`get_project_components(PROJ)` returns 87,621 chars (~22k tokens); compact reduces to ~5,800 (93% savings). `get_all_projects` reduces from 48,709 to ~14,500 chars (70%). Default is compact; `verbose=True` returns the full Jira objects unchanged.
 
 **Re-applying on upstream upgrade:**
 1. Ensure `src/mcp_atlassian/utils/compact.py` exists.
@@ -287,7 +287,7 @@ Agents could not distinguish "nothing found" from "the call failed" — 14 mixin
 ## Patch 15 — D20a: Report ignored fields and reject status in update
 
 **Linear:** D20a (2.3.0 plan item)
-**Commits:** `d398995` (implementation), `030104d` (fix — wiring + status guard)
+**Commits:** `5944080` (implementation), `403dc7a` (fix — wiring + status guard)
 **Files changed:**
 - `src/mcp_atlassian/jira/issues.py` — `_process_additional_fields` returns `list[dict]` of ignored fields; reports unknown fields and unformattable values; `create_issue` stores ignored_fields + assignee failures in `custom_fields`
 - `src/mcp_atlassian/servers/jira.py` — `create_issue` and `update_issue` responses gain `ignored_fields` (always present, empty list when nothing was ignored); `update_issue` rejects `status` key in `additional_fields`; `return_fields` default changed from `"*all"` to `"key,summary,status,assignee"`
@@ -308,7 +308,7 @@ Previously, `additional_fields` that couldn't be resolved (unknown fields, forma
 ## Patch 16 — D20b: Exact user resolution, dict assignee on create
 
 **Linear:** D20b (2.3.0 plan item)
-**Commits:** `dcdcc04` (implementation), `2c3ac18` (fix — multiple-match ambiguity + dict assignee identifier)
+**Commits:** `cdd75de` (implementation), `996887c` (fix — multiple-match ambiguity + dict assignee identifier)
 **Files changed:**
 - `src/mcp_atlassian/jira/users.py` — `_lookup_user_directly`: limit raised to 10, picks exact match (case-insensitive name/key/email/displayName); `_lookup_user_by_permissions`: exact match required, raises ValueError naming candidates when no or multiple exact matches; `_resolve_server_dc_user_params`: limit raised to 10; `except ValueError: raise` added to let exact-match errors propagate
 - `src/mcp_atlassian/jira/issues.py` — `create_issue`: JSON-object assignee string parsed and forwarded as-is (bypasses lookup), same as `assign_issue`/`update_issue`
@@ -329,7 +329,7 @@ A user string that matches several people must not silently pick one (Review Foc
 ## Patch 17 — D21: DC-safe transition fields, trimmed reply
 
 **Linear:** D21 (2.3.0 plan item)
-**Commits:** `492d725` (implementation), `2c3ac18` (fix — option-field whitelist, text fields pass-through)
+**Commits:** `a13445b` (implementation), `996887c` (fix — option-field whitelist, text fields pass-through)
 **Files changed:**
 - `src/mcp_atlassian/jira/transitions.py` — `_sanitize_transition_fields`: DC assignee → `{name: ...}` (no lookup); Cloud keeps `_get_account_id`; plain string values wrapped as `{name: value}` for option-like fields; `transition_issue` re-fetches with `fields="key,summary,status,assignee"` and `comment_limit=0`
 - `tests/unit/jira/test_transitions.py` — 4 new D21 tests; 2 existing `get_issue` assertions updated for new compact call signature
@@ -347,7 +347,7 @@ On Server/DC, transition assignee fields must use `{"name": ...}` not `accountId
 ## Patch 14 — D15: jira_save_attachments
 
 **Linear:** D15 (2.3.0 plan item)
-**Commits:** `5815851` (initial), `de15b94` (security hardening r2), `166b1ce` (security hardening r3), `2c3ac18` (pre-Task-10 batch — lexical chain check)
+**Commits:** `3109acd` (initial), `f051297` (security hardening r2), `ff7d86b` (security hardening r3), `996887c` (pre-Task-10 batch — lexical chain check), `304cb98` (lexical symlink walk, junction test), `0092a10` (reject external junction into cwd), `6801469` (validate issue_key, normpath lexical target)
 **Files changed:**
 - `src/mcp_atlassian/jira/attachments.py` — new helpers (`_safe_filename`, `_unique_path`, `_stream_to_path`, `_normalise_started`, `_check_no_symlinks_in_chain`, `_check_dir_safe`, `_publish_no_overwrite`) and `save_issue_attachments` mixin
 - `src/mcp_atlassian/servers/jira.py` — new `save_attachments` tool with `ToolError` for path violations; tagged `read`, no write meta
@@ -372,7 +372,7 @@ On Server/DC, transition assignee fields must use `{"name": ...}` not `accountId
 ## Patch 19 — D22: Send worklog time as Jira string, validate input
 
 **Linear:** D22 (2.3.0 plan item)
-**Commits:** `7c2a72d` (implementation), `2c3ac18` (fix — milliseconds preservation, exact started format)
+**Commits:** `31e9746` (implementation), `996887c` (fix — milliseconds preservation, exact started format)
 **Files changed:**
 - `src/mcp_atlassian/jira/worklog.py` — `_parse_time_spent` validates and returns the string; `add_worklog` sends `timeSpent` as string (not `timeSpentSeconds`); `_normalise_started` helper normalises ISO dates to Jira's `yyyy-MM-dd'T'HH:mm:ss.SSSZ` format
 - `tests/unit/jira/test_worklog.py` — 5 new D22 tests; 8 existing tests updated

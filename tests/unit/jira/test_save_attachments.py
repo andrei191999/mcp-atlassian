@@ -276,9 +276,9 @@ def test_valid_issue_key_accepted(fetcher, tmp_path):
     """Standard issue key format is accepted without error."""
     _issue(fetcher, "a.txt")
     # Should not raise for a valid key (may fail on download, which is fine)
-    result = fetcher.save_issue_attachments("IMPL-6110")
+    result = fetcher.save_issue_attachments("PROJ-6110")
     assert "issue_key" in result
-    assert result["issue_key"] == "IMPL-6110"
+    assert result["issue_key"] == "PROJ-6110"
 
 
 def test_streaming_overflow_no_dest_no_temp(fetcher, tmp_path, monkeypatch):
