@@ -733,6 +733,101 @@ class TestAttachmentsMixin:
         assert "dotfile policy" in result["error"]
         upload_env.jira.add_attachment_object.assert_not_called()
 
+    @staticmethod
+    def _short_name(path: Path) -> str:
+        """Return the 8.3 short component for *path* or skip the test."""
+        import ctypes
+
+        buf = ctypes.create_unicode_buffer(260)
+        if not ctypes.windll.kernel32.GetShortPathNameW(str(path), buf, 260):
+            pytest.skip("8.3 short names unavailable")
+        short = os.path.basename(buf.value)
+        if "~" not in short:
+            pytest.skip("8.3 short names disabled on this volume")
+        return short
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="NTFS streams are Windows-only")
+    def test_upload_attachment_rejects_ntfs_stream_syntax_on_dotfile(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        """`ENV~1::$DATA` must not reach `.env` through the short name."""
+        dotfile = tmp_path / ".env"
+        dotfile.write_bytes(b"SECRET=1")
+        short = self._short_name(dotfile)
+
+        result = upload_env.upload_attachment("PROJ-1", f"{short}::$DATA")
+
+        assert result["success"] is False
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="NTFS streams are Windows-only")
+    def test_upload_attachment_rejects_ntfs_stream_syntax_on_dotdir(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        """`GITDIR~1::$INDEX_ALLOCATION\\config` must not reach a dot-directory."""
+        d = tmp_path / ".gitdirectory"
+        d.mkdir()
+        (d / "config").write_bytes(b"x")
+        short = self._short_name(d)
+
+        for payload in (
+            f"{short}::$INDEX_ALLOCATION\\config",
+            f"{short}:$I30:$INDEX_ALLOCATION\\config",
+        ):
+            result = upload_env.upload_attachment("PROJ-1", payload)
+            assert result["success"] is False, payload
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="NTFS streams are Windows-only")
+    def test_upload_attachment_rejects_stream_syntax_on_plain_file(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        (tmp_path / "ok.txt").write_bytes(b"x")
+        result = upload_env.upload_attachment("PROJ-1", "ok.txt::$DATA")
+        assert result["success"] is False
+        assert "stream" in result["error"].lower()
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="device names are Windows-only")
+    def test_upload_attachment_rejects_reserved_device_names(
+        self, upload_env: AttachmentsMixin
+    ):
+        for name in ("CON", "nul.txt", "COM1", "sub/LPT1.log"):
+            result = upload_env.upload_attachment("PROJ-1", name)
+            assert result["success"] is False, name
+            assert "reserved" in result["error"].lower(), name
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="final path is Windows-only")
+    def test_upload_attachment_rejects_when_final_handle_path_is_dotfile(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        """If the opened handle resolves to a dot path, the upload is refused."""
+        (tmp_path / "a.txt").write_bytes(b"x")
+        with patch(
+            "mcp_atlassian.jira.attachments._win_final_path",
+            return_value=str(tmp_path / ".env"),
+        ):
+            result = upload_env.upload_attachment("PROJ-1", "a.txt")
+        assert result["success"] is False
+        assert "dotfile policy" in result["error"]
+        upload_env.jira.add_attachment_object.assert_not_called()
+
+    @pytest.mark.skipif(sys.platform != "win32", reason="final path is Windows-only")
+    def test_upload_attachment_rejects_when_final_handle_path_escapes_cwd(
+        self, upload_env: AttachmentsMixin, tmp_path: Path
+    ):
+        (tmp_path / "a.txt").write_bytes(b"x")
+        outside = tmp_path.parent / "elsewhere.txt"
+        with patch(
+            "mcp_atlassian.jira.attachments._win_final_path",
+            return_value=str(outside),
+        ):
+            result = upload_env.upload_attachment("PROJ-1", "a.txt")
+        assert result["success"] is False
+        assert "outside the working directory" in result["error"]
+        upload_env.jira.add_attachment_object.assert_not_called()
+
     def test_upload_attachment_rejects_directory_and_oversized_file(
         self,
         upload_env: AttachmentsMixin,

@@ -454,7 +454,6 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
     )
     from src.mcp_atlassian.servers.jira import (
         add_comment,
-        upload_attachment,
         add_issues_to_sprint,
         add_worklog,
         assign_issue,
@@ -513,6 +512,7 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
         update_proforma_form_answers,
         update_sprint,
         update_version,
+        upload_attachment,
     )
 
     jira_sub_mcp = FastMCP(name="TestJiraSubMCP")
@@ -4464,3 +4464,16 @@ async def test_upload_attachment_tool_validation(jira_client, mock_jira_fetcher)
             "jira_upload_attachment",
             {"issue_key": "PROJ-1", "file_paths": ["a.txt"]},
         )
+
+
+@pytest.mark.anyio
+async def test_upload_attachment_tool_rejects_invalid_issue_key(
+    jira_client, mock_jira_fetcher
+):
+    """A malformed issue_key is rejected before the fetcher is called."""
+    with pytest.raises(ToolError):
+        await jira_client.call_tool(
+            "jira_upload_attachment",
+            {"issue_key": "not a key", "file_paths": ["a.txt"]},
+        )
+    mock_jira_fetcher.upload_attachments.assert_not_called()

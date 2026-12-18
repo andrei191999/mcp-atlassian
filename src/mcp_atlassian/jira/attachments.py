@@ -135,14 +135,70 @@ def _upload_max_bytes() -> int:
 
 
 def _win_long_path(path: str) -> str:
-    """Expand Windows 8.3 short names in *path* (no-op elsewhere or on failure)."""
+    """Expand Windows 8.3 short names in *path* (no-op on non-Windows).
+
+    Fails closed: if *path* exists but cannot be expanded, raise ValueError
+    rather than fall back to the unexpanded (possibly short-named) form.
+    """
     if sys.platform != "win32":
         return path
     import ctypes
 
     buf = ctypes.create_unicode_buffer(32768)
     n = ctypes.windll.kernel32.GetLongPathNameW(path, buf, len(buf))  # type: ignore[attr-defined]
-    return buf.value if 0 < n < len(buf) else path
+    if 0 < n < len(buf):
+        return buf.value
+    if os.path.lexists(path):
+        raise ValueError(f"Cannot resolve long path name for: {path}")
+    return path
+
+
+def _win_final_path(fh: Any) -> str:
+    """Return the real path of the open file *fh* (Windows only).
+
+    Uses GetFinalPathNameByHandleW on the handle and strips the extended-length prefix.
+    """
+    import ctypes
+    import msvcrt
+
+    handle = msvcrt.get_osfhandle(fh.fileno())  # type: ignore[attr-defined]
+    get_final = ctypes.windll.kernel32.GetFinalPathNameByHandleW  # type: ignore[attr-defined]
+    get_final.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_wchar_p,
+        ctypes.c_uint32,
+        ctypes.c_uint32,
+    ]
+    buf = ctypes.create_unicode_buffer(32768)
+    n = get_final(handle, buf, len(buf), 0)
+    if not 0 < n < len(buf):
+        raise ValueError("Cannot determine the real path of the opened file")
+    final = buf.value
+    if final.startswith("\\\\?\\UNC\\"):
+        return "\\\\" + final[8:]
+    if final.startswith("\\\\?\\"):
+        return final[4:]
+    return final
+
+
+def _check_final_path(final: str, cwd: str, file_path: str) -> None:
+    """Re-run containment and the dotfile policy on the opened file's real path."""
+    real_cwd = os.path.realpath(cwd)
+    outside = f"Path is outside the working directory: {file_path}"
+    try:
+        common = os.path.commonpath([real_cwd, final])
+    except ValueError as e:
+        raise ValueError(outside) from e
+    if os.path.normcase(common) != os.path.normcase(real_cwd) or os.path.normcase(
+        final
+    ) == os.path.normcase(real_cwd):
+        raise ValueError(outside)
+    if any(
+        part.startswith(".") for part in Path(os.path.relpath(final, real_cwd)).parts
+    ):
+        raise ValueError(
+            f"Rejected by dotfile policy (dot-prefixed path component): {file_path}"
+        )
 
 
 def _validate_upload_file_path(file_path: str) -> str:
@@ -171,6 +227,17 @@ def _validate_upload_file_path(file_path: str) -> str:
     ) == os.path.normcase(cwd):
         raise ValueError(outside)
 
+    if sys.platform == "win32":
+        # NTFS stream syntax (name::$DATA, dir::$INDEX_ALLOCATION\\x) can reach a
+        # dotfile through its short name; no legitimate upload needs a colon.
+        if ":" in os.path.splitdrive(lex_path)[1]:
+            raise ValueError(
+                f"NTFS stream syntax (':') is not allowed in upload paths: {file_path}"
+            )
+        rel_parts = Path(os.path.relpath(lex_path, cwd)).parts
+        if any(_WIN_RESERVED.match(part) for part in rel_parts):
+            raise ValueError(f"Windows reserved device name not allowed: {file_path}")
+
     # Dotfile policy: block .env, .git/, .ssh/, .claude/, .jira-attachments/, ...
     # Check both the lexical form and (Windows) the 8.3-expanded form, since
     # e.g. a ".git" directory can be reached through its short name.
@@ -185,8 +252,7 @@ def _validate_upload_file_path(file_path: str) -> str:
             raise ValueError(outside) from e
         if any(part.startswith(".") for part in rel_parts):
             raise ValueError(
-                f"Rejected by dotfile policy (dot-prefixed path component): "
-                f"{file_path}"
+                f"Rejected by dotfile policy (dot-prefixed path component): {file_path}"
             )
 
     _check_no_symlinks_in_chain(Path(cwd), Path(lex_path))
@@ -318,9 +384,11 @@ def _stream_to_path(
             # Only remove the temp file if we still own it (compare inodes).
             try:
                 _path_st = os.lstat(tmp_path)
-                if (tmp_ino != -1
-                        and _path_st.st_ino == tmp_ino
-                        and _path_st.st_dev == tmp_dev):
+                if (
+                    tmp_ino != -1
+                    and _path_st.st_ino == tmp_ino
+                    and _path_st.st_dev == tmp_dev
+                ):
                     os.remove(tmp_path)
             except OSError:
                 pass
@@ -758,10 +826,12 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 att.url, dest, self.jira._session, max_bytes, cwd
             )
             if actual is None:
-                failed.append({
-                    "filename": att.filename,
-                    "error": reason or "Download failed",
-                })
+                failed.append(
+                    {
+                        "filename": att.filename,
+                        "error": reason or "Download failed",
+                    }
+                )
                 continue
             entry: dict[str, Any] = {
                 "filename": actual.name,
@@ -828,6 +898,10 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 fst = os.fstat(fh.fileno())
                 if not stat.S_ISREG(fst.st_mode):
                     raise ValueError(f"Not a regular file: {file_path}")
+                if sys.platform == "win32":
+                    _check_final_path(
+                        _win_final_path(fh), os.path.abspath(os.getcwd()), file_path
+                    )
                 if fst.st_ino != 0 and (fst.st_ino, fst.st_dev) != (
                     lst.st_ino,
                     lst.st_dev,
