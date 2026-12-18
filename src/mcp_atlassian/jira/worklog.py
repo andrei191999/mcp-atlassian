@@ -12,55 +12,58 @@ from .client import JiraClient
 logger = logging.getLogger("mcp-jira")
 
 
+def _normalise_started(started: str) -> str:
+    """Normalise an ISO-8601 datetime to Jira's expected format.
+
+    Jira requires ``yyyy-MM-dd'T'HH:mm:ss.SSSZ`` (milliseconds + ``+HHMM``).
+    Example: ``2026-10-20T09:00:00.000+0300``.
+    """
+    from datetime import datetime
+
+    try:
+        # Parse with timezone — handles +03:00, +0300, Z, etc.
+        dt = datetime.fromisoformat(started.replace("Z", "+00:00"))
+        # Format with milliseconds and ±HHMM offset (no colon in offset)
+        offset_seconds = int(dt.utcoffset().total_seconds()) if dt.utcoffset() else 0
+        sign = "+" if offset_seconds >= 0 else "-"
+        abs_offset = abs(offset_seconds)
+        hh, mm = divmod(abs_offset // 60, 60)
+        offset_str = f"{sign}{hh:02d}{mm:02d}"
+        ms = dt.microsecond // 1000
+        return dt.strftime(f"%Y-%m-%dT%H:%M:%S.{ms:03d}{offset_str}")
+    except Exception:  # noqa: BLE001
+        return started  # return as-is if parsing fails
+
+
 class WorklogMixin(JiraClient):
     """Mixin for Jira worklog operations."""
 
-    def _parse_time_spent(self, time_spent: str) -> int:
-        """
-        Parse time spent string into seconds.
+    def _parse_time_spent(self, time_spent: str) -> str:
+        """Validate and return the time-spent string for the Jira API.
+
+        D22: Jira accepts the string directly (it applies its own working-day
+        settings for 'd' and 'w').  Only whole units are accepted:
+        ``^\\s*(\\d+[wdhm]\\s*)+$``.  Decimal values like '1.5h' and unitless
+        numbers like '90' are rejected with a ValueError.
 
         Args:
-            time_spent: Time spent string (e.g. 1h 30m, 1d, etc.)
+            time_spent: Time spent string (e.g. '1h 30m', '2d').
 
         Returns:
-            Time spent in seconds
+            The validated time string.
+
+        Raises:
+            ValueError: If the string is not in whole-unit format.
         """
-        # Base case for direct specification in seconds
-        if time_spent.endswith("s"):
-            try:
-                return int(time_spent[:-1])
-            except ValueError:
-                pass
-
-        total_seconds = 0
-        time_units = {
-            "w": 7 * 24 * 60 * 60,  # weeks to seconds
-            "d": 24 * 60 * 60,  # days to seconds
-            "h": 60 * 60,  # hours to seconds
-            "m": 60,  # minutes to seconds
-        }
-
-        # Regular expression to find time components like 1w, 2d, 3h, 4m
-        pattern = r"(\d+)([wdhm])"
-        matches = re.findall(pattern, time_spent)
-
-        for value, unit in matches:
-            # Convert value to int and multiply by the unit in seconds
-            seconds = int(value) * time_units[unit]
-            total_seconds += seconds
-
-        if total_seconds == 0:
-            # If we couldn't parse anything, try using the raw value
-            try:
-                return int(float(time_spent))  # Convert to float first, then to int
-            except ValueError:
-                # If all else fails, default to 60 seconds (1 minute)
-                logger.warning(
-                    f"Could not parse time: {time_spent}, defaulting to 60 seconds"
-                )
-                return 60
-
-        return total_seconds
+        _valid = re.compile(r"^\s*(\d+[wdhm]\s*)+$")
+        if not _valid.match(time_spent):
+            msg = (
+                f"Invalid time format '{time_spent}'. "
+                "Use whole units only, e.g. '1h 30m', '2d'. "
+                "Jira's working-day settings apply."
+            )
+            raise ValueError(msg)
+        return time_spent.strip()
 
     def add_worklog(
         self,
@@ -89,8 +92,8 @@ class WorklogMixin(JiraClient):
             Exception: If there's an error adding the worklog
         """
         try:
-            # Convert time_spent string to seconds
-            time_spent_seconds = self._parse_time_spent(time_spent)
+            # D22: validate; send timeSpent as string (Jira applies day/week settings)
+            validated_time = self._parse_time_spent(time_spent)
 
             # Convert Markdown comment to Jira format if provided
             if comment:
@@ -111,12 +114,13 @@ class WorklogMixin(JiraClient):
                     )
                     # Continue with worklog creation even if estimate update fails
 
-            # Step 2: Prepare worklog data
-            worklog_data: dict[str, Any] = {"timeSpentSeconds": time_spent_seconds}
+            # Step 2: Prepare worklog data (D22: timeSpent string, not timeSpentSeconds)
+            worklog_data: dict[str, Any] = {"timeSpent": validated_time}
             if comment:
                 worklog_data["comment"] = comment
             if started:
-                worklog_data["started"] = started
+                # D22: normalise to Jira format (e.g. 2026-10-20T09:00:00.000+0300)
+                worklog_data["started"] = _normalise_started(started)
 
             # Step 3: Prepare query parameters for remaining estimate
             params = {}

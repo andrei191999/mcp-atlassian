@@ -714,29 +714,38 @@ async def get_issue(
         result.setdefault("changelogs", [])
 
     # Enrichments that require separate API calls
+    include_errors: dict[str, str] = {}
+
     if "remote_links" in include_sections:
         try:
             result["remote_links"] = jira.get_remote_issue_links(issue_key)
-        except Exception:  # noqa: BLE001
+        except Exception as _e:  # noqa: BLE001
             result["remote_links"] = []
+            include_errors["remote_links"] = str(_e)
 
     if "transitions" in include_sections:
         try:
             result["transitions"] = jira.get_available_transitions(issue_key)
-        except Exception:  # noqa: BLE001
+        except Exception as _e:  # noqa: BLE001
             result["transitions"] = []
+            include_errors["transitions"] = str(_e)
 
     if "watchers" in include_sections:
         try:
             result["watchers"] = jira.get_issue_watchers(issue_key)
-        except Exception:  # noqa: BLE001
+        except Exception as _e:  # noqa: BLE001
             result["watchers"] = {}
+            include_errors["watchers"] = str(_e)
 
     if "worklogs" in include_sections:
         try:
             result["worklogs"] = jira.get_worklogs(issue_key)
-        except Exception:  # noqa: BLE001
+        except Exception as _e:  # noqa: BLE001
             result["worklogs"] = []
+            include_errors["worklogs"] = str(_e)
+
+    if include_errors:
+        result["include_errors"] = include_errors
 
     return json.dumps(result, indent=2, ensure_ascii=False)
 
@@ -987,8 +996,8 @@ async def get_field_options(
     field_id: Annotated[
         str,
         Field(
-            description="Custom field ID (e.g., 'customfield_10001'). "
-            "Use jira_search_fields to find field IDs."
+            description="Field ID (custom or, on Server/DC, any field on the "
+            "create screen such as 'priority'). Use jira_search_fields to find IDs."
         ),
     ],
     context_id: Annotated[
@@ -1009,7 +1018,8 @@ async def get_field_options(
     issue_type: Annotated[
         str | None,
         Field(
-            description="Issue type name (required for Server/DC). Example: 'Bug'",
+            description="Issue type name or ID (required for Server/DC). "
+            "Example: 'Bug' or '3'",
             default=None,
         ),
     ] = None,
@@ -1177,6 +1187,65 @@ async def get_worklog(
     jira = await get_jira_fetcher(ctx)
     worklogs = jira.get_worklogs(issue_key)
     result = {"worklogs": worklogs}
+    return json.dumps(result, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
+    tags={"jira", "read", "toolset:jira_attachments"},
+    annotations={"title": "Save Attachments to Disk", "readOnlyHint": True},
+)
+async def save_attachments(
+    ctx: Context,
+    issue_key: Annotated[
+        str,
+        Field(
+            description="Jira issue key (e.g., 'PROJ-123')",
+            pattern=ISSUE_KEY_PATTERN,
+        ),
+    ],
+    filenames: Annotated[
+        list[str] | None,
+        Field(
+            description="Only save attachments with these exact filenames (default: all)",
+            default=None,
+        ),
+    ] = None,
+    target_dir: Annotated[
+        str | None,
+        Field(
+            description=(
+                "Directory to save into; must be inside the server working directory "
+                "and not the directory root "
+                "(default: <server cwd>/.jira-attachments/<ISSUE_KEY>/)"
+            ),
+            default=None,
+        ),
+    ] = None,
+) -> str:
+    """Save a Jira issue's attachments to local disk.
+
+    Changes nothing in Jira. Streams files to disk (no content in the response),
+    never overwrites an existing file (saves as 'name (1).ext' with renamed_from),
+    refuses paths outside the server working directory, and applies a 50 MB
+    per-file size cap (override with JIRA_SAVE_ATTACHMENTS_MAX_BYTES env var).
+
+    Returns:
+        JSON: {issue_key, saved: [{filename, path, size, renamed_from?}],
+        skipped: [{filename, reason}], failed: [{filename, error}],
+        available?: [{filename, size}]}
+    """
+    from fastmcp.exceptions import ToolError
+
+    jira = await get_jira_fetcher(ctx)
+    try:
+        result = await run_jira_fetcher_call(
+            jira.save_issue_attachments,
+            issue_key=issue_key,
+            target_dir=target_dir,
+            filenames=filenames,
+        )
+    except ValueError as e:
+        raise ToolError(str(e)) from e
     return json.dumps(result, indent=2, ensure_ascii=False)
 
 
@@ -1816,9 +1885,15 @@ async def create_issue(
         components=components_list,
         **extra_fields,
     )
+    _cf = getattr(issue, "custom_fields", None)
+    ignored_fields = _cf.pop("ignored_fields", []) if isinstance(_cf, dict) else []
     result = issue.to_simplified_dict()
     return json.dumps(
-        {"message": "Issue created successfully", "issue": result},
+        {
+            "message": "Issue created successfully",
+            "issue": result,
+            "ignored_fields": ignored_fields,
+        },
         indent=2,
         ensure_ascii=False,
     )
@@ -2051,9 +2126,9 @@ async def update_issue(
                 "jira_get_issue (which also supports field filtering). "
                 "Use '*all' only when you genuinely need the full updated issue."
             ),
-            default="*all",
+            default="key,summary,status,assignee",
         ),
-    ] = "*all",
+    ] = "key,summary,status,assignee",
 ) -> str:
     """Update an existing Jira issue including changing status, adding Epic links, updating fields, etc.
 
@@ -2115,9 +2190,20 @@ async def update_issue(
     if attachment_paths:
         all_updates["attachments"] = attachment_paths
 
+    # Reject status changes in either fields or additional_fields: use jira_transition_issue
+    if "status" in all_updates:
+        raise ValueError(
+            "Cannot set 'status' via update_issue. "
+            "Use jira_transition_issue to change the issue status."
+        )
+
     try:
         issue = jira.update_issue(
             issue_key=issue_key, return_fields=return_fields_list, **all_updates
+        )
+        _cf = getattr(issue, "custom_fields", None)
+        ignored_fields: list[dict] = (
+            _cf.pop("ignored_fields", []) if isinstance(_cf, dict) else []
         )
         result = issue.to_simplified_dict()
         if (
@@ -2126,7 +2212,11 @@ async def update_issue(
         ):
             result["attachment_results"] = issue.custom_fields["attachment_results"]
         return json.dumps(
-            {"message": "Issue updated successfully", "issue": result},
+            {
+                "message": "Issue updated successfully",
+                "issue": result,
+                "ignored_fields": ignored_fields,
+            },
             indent=2,
             ensure_ascii=False,
         )
@@ -3183,10 +3273,21 @@ async def get_project_components(
             pattern=PROJECT_KEY_PATTERN,
         ),
     ],
+    verbose: Annotated[
+        bool,
+        Field(
+            description="Return the full Jira objects instead of the compact shape",
+            default=False,
+        ),
+    ] = False,
 ) -> str:
     """Get all components for a specific Jira project."""
+    from mcp_atlassian.utils.compact import compact_components
+
     jira = await get_jira_fetcher(ctx)
     components = jira.get_project_components(project_key)
+    if not verbose:
+        components = compact_components(components)
     return json.dumps(components, indent=2, ensure_ascii=False)
 
 
@@ -3200,6 +3301,13 @@ async def get_all_projects(
         bool,
         Field(
             description="Whether to include archived projects in the results",
+            default=False,
+        ),
+    ] = False,
+    verbose: Annotated[
+        bool,
+        Field(
+            description="Return the full Jira objects instead of the compact shape",
             default=False,
         ),
     ] = False,
@@ -3254,6 +3362,11 @@ async def get_all_projects(
             for project in projects
             if project.get("key") in allowed_project_keys
         ]
+
+    if not verbose:
+        from mcp_atlassian.utils.compact import compact_projects
+
+        projects = compact_projects(projects)
 
     return json.dumps(projects, indent=2, ensure_ascii=False)
 

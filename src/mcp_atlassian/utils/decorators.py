@@ -33,7 +33,16 @@ def handle_tool_errors(func: F) -> F:
         except ToolError:
             raise
         except Exception as e:
-            detail = str(e).strip() or type(e).__name__
+            detail = str(e).strip()
+            if not detail and isinstance(e, requests.exceptions.HTTPError):
+                resp = e.response
+                if resp is not None:
+                    body = (getattr(resp, "text", "") or "")[:200]
+                    detail = (
+                        f"HTTP {resp.status_code} {resp.reason} {resp.url}: {body}"
+                    ).strip()
+            if not detail:
+                detail = type(e).__name__
             logger.error(f"Error in tool '{tool_name}': {detail}", exc_info=True)
             message = f"Error calling tool '{tool_name}': {detail}"
             raise ToolError(message) from e

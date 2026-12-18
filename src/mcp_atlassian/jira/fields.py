@@ -6,6 +6,7 @@ from typing import Any
 from thefuzz import fuzz
 
 from ..utils import parse_date
+from ..utils.strict import raise_if_strict
 from .client import JiraClient
 from .protocols import EpicOperationsProto, UsersOperationsProto
 
@@ -61,6 +62,7 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             return fields
 
         except Exception as e:
+            raise_if_strict(e)
             logger.error(f"Error getting Jira fields: {str(e)}")
             return []
 
@@ -858,5 +860,6 @@ class FieldsMixin(JiraClient, EpicOperationsProto, UsersOperationsProto):
             return sorted_fields[:limit]
 
         except Exception as e:
+            raise_if_strict(e)
             logger.error(f"Error searching fields: {str(e)}")
             return []

@@ -8,6 +8,7 @@ import requests
 
 from ..models.jira import JiraSprint
 from ..utils import parse_date
+from ..utils.strict import raise_if_strict
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -40,11 +41,12 @@ class SprintsMixin(JiraClient):
             )
             return sprints.get("values", []) if isinstance(sprints, dict) else []
         except requests.HTTPError as e:
-            logger.error(
-                f"Error getting all sprints from board: {str(e.response.content)}"
-            )
+            raise_if_strict(e)
+            body = e.response.content if e.response is not None else b""
+            logger.error(f"Error getting all sprints from board: {body}")
             return []
         except Exception as e:
+            raise_if_strict(e)
             logger.error(f"Error getting all sprints from board: {str(e)}")
             return []
 

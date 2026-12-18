@@ -22,45 +22,47 @@ class TestWorklogMixin:
         return mixin
 
     def test_parse_time_spent_with_seconds(self, worklog_mixin):
-        """Test parsing time spent with seconds specification."""
-        assert worklog_mixin._parse_time_spent("60s") == 60
-        assert worklog_mixin._parse_time_spent("3600s") == 3600
+        """D22: 's' unit no longer accepted — raises ValueError."""
+        with pytest.raises(ValueError):
+            worklog_mixin._parse_time_spent("60s")
 
     def test_parse_time_spent_with_minutes(self, worklog_mixin):
-        """Test parsing time spent with minutes."""
-        assert worklog_mixin._parse_time_spent("1m") == 60
-        assert worklog_mixin._parse_time_spent("30m") == 1800
+        """D22: returns validated string, not seconds."""
+        assert worklog_mixin._parse_time_spent("1m") == "1m"
+        assert worklog_mixin._parse_time_spent("30m") == "30m"
 
     def test_parse_time_spent_with_hours(self, worklog_mixin):
-        """Test parsing time spent with hours."""
-        assert worklog_mixin._parse_time_spent("1h") == 3600
-        assert worklog_mixin._parse_time_spent("2h") == 7200
+        """D22: returns validated string."""
+        assert worklog_mixin._parse_time_spent("1h") == "1h"
+        assert worklog_mixin._parse_time_spent("2h") == "2h"
 
     def test_parse_time_spent_with_days(self, worklog_mixin):
-        """Test parsing time spent with days."""
-        assert worklog_mixin._parse_time_spent("1d") == 86400
-        assert worklog_mixin._parse_time_spent("2d") == 172800
+        """D22: returns validated string."""
+        assert worklog_mixin._parse_time_spent("1d") == "1d"
+        assert worklog_mixin._parse_time_spent("2d") == "2d"
 
     def test_parse_time_spent_with_weeks(self, worklog_mixin):
-        """Test parsing time spent with weeks."""
-        assert worklog_mixin._parse_time_spent("1w") == 604800
-        assert worklog_mixin._parse_time_spent("2w") == 1209600
+        """D22: returns validated string."""
+        assert worklog_mixin._parse_time_spent("1w") == "1w"
+        assert worklog_mixin._parse_time_spent("2w") == "2w"
 
     def test_parse_time_spent_with_mixed_units(self, worklog_mixin):
-        """Test parsing time spent with mixed units."""
-        assert worklog_mixin._parse_time_spent("1h 30m") == 5400
-        assert worklog_mixin._parse_time_spent("1d 6h") == 108000
-        assert worklog_mixin._parse_time_spent("1w 2d 3h 4m") == 788640
+        """D22: returns validated string for mixed units."""
+        assert worklog_mixin._parse_time_spent("1h 30m") == "1h 30m"
+        assert worklog_mixin._parse_time_spent("1d 6h") == "1d 6h"
+        assert worklog_mixin._parse_time_spent("1w 2d 3h 4m") == "1w 2d 3h 4m"
 
     def test_parse_time_spent_with_invalid_input(self, worklog_mixin):
-        """Test parsing time spent with invalid input."""
-        # Should default to 60 seconds
-        assert worklog_mixin._parse_time_spent("invalid") == 60
+        """D22: invalid input raises ValueError (was: defaulted to 60 seconds)."""
+        with pytest.raises(ValueError):
+            worklog_mixin._parse_time_spent("invalid")
 
     def test_parse_time_spent_with_numeric_input(self, worklog_mixin):
-        """Test parsing time spent with numeric input."""
-        assert worklog_mixin._parse_time_spent("60") == 60
-        assert worklog_mixin._parse_time_spent("3600") == 3600
+        """D22: unitless number raises ValueError (was: treated as seconds)."""
+        with pytest.raises(ValueError):
+            worklog_mixin._parse_time_spent("60")
+        with pytest.raises(ValueError):
+            worklog_mixin._parse_time_spent("3600")
 
     def test_get_worklogs_basic(self, worklog_mixin):
         """Test basic functionality of get_worklogs."""
@@ -438,7 +440,7 @@ class TestWorklogMixin:
         worklog_mixin._post_api3.assert_called_once_with(
             "issue/TEST-123/worklog",
             data={
-                "timeSpentSeconds": 3600,
+                "timeSpent": "1h",  # D22: string, not timeSpentSeconds
                 "comment": adf_comment,
             },
             params=None,
@@ -476,7 +478,7 @@ class TestWorklogMixin:
         worklog_mixin._post_api3.assert_called_once_with(
             "issue/TEST-123/worklog",
             data={
-                "timeSpentSeconds": 3600,
+                "timeSpent": "1h",  # D22: string, not timeSpentSeconds
                 "comment": adf_comment,
             },
             params={
@@ -510,3 +512,59 @@ class TestWorklogMixin:
         server_worklog_mixin.jira.resource_url.assert_called_with("issue")
         server_worklog_mixin._post_api3.assert_not_called()
         assert result["id"] == "10003"
+
+    # D22 tests
+
+    def test_time_spent_sent_as_string(self, worklog_mixin):
+        """D22: add_worklog posts timeSpent as a string, not timeSpentSeconds."""
+        mock_result = {
+            "id": "10001",
+            "timeSpent": "1h 30m",
+            "timeSpentSeconds": 5400,
+        }
+        worklog_mixin.jira.post.return_value = mock_result
+        worklog_mixin.jira.resource_url.return_value = (
+            "https://jira.example.com/rest/api/2/issue"
+        )
+
+        worklog_mixin.add_worklog("TEST-123", "1h 30m")
+
+        call_data = worklog_mixin.jira.post.call_args[1]["data"]
+        assert call_data.get("timeSpent") == "1h 30m", (
+            f"Expected timeSpent='1h 30m'; got {call_data}"
+        )
+        assert "timeSpentSeconds" not in call_data
+
+    def test_decimal_rejected(self, worklog_mixin):
+        """D22: '1.5h' raises ValueError — must use whole units like '1h 30m'."""
+        with pytest.raises(ValueError, match="whole unit|1h 30m"):
+            worklog_mixin._parse_time_spent("1.5h")
+
+    def test_unitless_rejected(self, worklog_mixin):
+        """D22: bare number '90' raises ValueError."""
+        with pytest.raises(ValueError, match="whole unit|unit"):
+            worklog_mixin._parse_time_spent("90")
+
+    def test_garbage_rejected(self, worklog_mixin):
+        """D22: non-parseable string raises ValueError (was 60 seconds)."""
+        with pytest.raises(ValueError):
+            worklog_mixin._parse_time_spent("soon")
+
+    def test_started_normalised(self, worklog_mixin):
+        """D22: 'started' ISO string is normalised to Jira's expected format."""
+        mock_result = {"id": "10001", "timeSpent": "1h", "timeSpentSeconds": 3600}
+        worklog_mixin.jira.post.return_value = mock_result
+        worklog_mixin.jira.resource_url.return_value = (
+            "https://jira.example.com/rest/api/2/issue"
+        )
+
+        worklog_mixin.add_worklog(
+            "TEST-123", "1h", started="2026-10-20T09:00:00+03:00"
+        )
+
+        call_data = worklog_mixin.jira.post.call_args[1]["data"]
+        started_sent = call_data.get("started", "")
+        # D22: Jira format is yyyy-MM-ddTHH:mm:ss.SSS±HHMM
+        assert started_sent == "2026-10-20T09:00:00.000+0300", (
+            f"Expected exact Jira-format started; got {started_sent!r}"
+        )

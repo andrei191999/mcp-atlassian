@@ -103,6 +103,29 @@ class TestTransitionsMixin:
         assert isinstance(result, list)
         assert len(result) == 0
 
+    def test_get_available_transitions_library_shape(
+        self, transitions_mixin: TransitionsMixin
+    ):
+        """Test get_available_transitions with the real atlassian-python-api shape.
+
+        The library returns {"id": int, "name": str, "to": str} (the target status
+        name as a plain string), which is different from the dict shape in the existing
+        test.  D18 adds a branch that handles this case so to_status is populated.
+        """
+        mock_transitions = [
+            {"id": 291, "name": "In Progress", "to": "In Progress"},
+            {"id": 351, "name": "Estimate", "to": "Estimate"},
+        ]
+        transitions_mixin.jira.get_issue_transitions.return_value = mock_transitions
+
+        result = transitions_mixin.get_available_transitions("TEST-123")
+
+        assert len(result) == 2
+        assert result[0]["id"] == "291"
+        assert result[0]["to_status"] == "In Progress"
+        assert result[1]["id"] == "351"
+        assert result[1]["to_status"] == "Estimate"
+
     def test_get_available_transitions_with_error(
         self, transitions_mixin: TransitionsMixin
     ):
@@ -128,11 +151,13 @@ class TestTransitionsMixin:
             "issue/TEST-123/transitions",
             {"transition": {"id": "10"}},
         )
-        transitions_mixin.get_issue.assert_called_once_with("TEST-123")
+        # D21: get_issue is called with compact fields and no comments
+        transitions_mixin.get_issue.assert_called_once_with(
+            "TEST-123", fields="key,summary,status,assignee", comment_limit=0
+        )
         assert isinstance(result, JiraIssue)
         assert result.key == "TEST-123"
         assert result.summary == "Test Issue"
-        assert result.description == "Issue content"
 
     def test_transition_issue_with_int_id(self, transitions_mixin: TransitionsMixin):
         """Test transition_issue with int transition ID."""
@@ -287,8 +312,10 @@ class TestTransitionsMixin:
             {"transition": {"id": "10"}},
         )
 
-        # Verify result
-        transitions_mixin.get_issue.assert_called_once_with("TEST-123")
+        # Verify result (D21: compact get_issue call)
+        transitions_mixin.get_issue.assert_called_once_with(
+            "TEST-123", fields="key,summary,status,assignee", comment_limit=0
+        )
         assert isinstance(result, JiraIssue)
 
     def test_transition_issue_uses_v3_on_cloud(
@@ -631,3 +658,56 @@ class TestTransitionsMixin:
             transition_data["update"]["comment"][0]["add"]["body"]
             == "Converted comment"
         )
+
+    # D21 tests
+
+    def test_sanitize_assignee_dc_uses_name(self, transitions_mixin: TransitionsMixin):
+        """Server/DC: assignee string becomes {name: ...} without account lookup."""
+        transitions_mixin.config = MagicMock()
+        transitions_mixin.config.is_cloud = False
+        # _get_account_id should NOT be called for DC assignee
+        transitions_mixin._get_account_id = MagicMock()
+
+        result = transitions_mixin._sanitize_transition_fields({"assignee": "jdoe"})
+
+        transitions_mixin._get_account_id.assert_not_called()
+        assert result["assignee"] == {"name": "jdoe"}
+
+    def test_sanitize_assignee_cloud_uses_account_id(
+        self, transitions_mixin: TransitionsMixin
+    ):
+        """Cloud: assignee string is resolved via _get_account_id → accountId."""
+        transitions_mixin.config = MagicMock()
+        transitions_mixin.config.is_cloud = True
+        transitions_mixin._get_account_id = MagicMock(return_value="acc-123")
+
+        result = transitions_mixin._sanitize_transition_fields({"assignee": "jdoe"})
+
+        transitions_mixin._get_account_id.assert_called_once_with("jdoe")
+        assert result["assignee"] == {"accountId": "acc-123"}
+
+    def test_sanitize_formats_resolution(self, transitions_mixin: TransitionsMixin):
+        """Resolution string value becomes {name: value}."""
+        result = transitions_mixin._sanitize_transition_fields(
+            {"resolution": "Done"}
+        )
+        assert result["resolution"] == {"name": "Done"}
+
+    def test_sanitize_text_field_passes_through(
+        self, transitions_mixin: TransitionsMixin
+    ):
+        """D21: text fields (summary, description, etc.) are NOT wrapped."""
+        result = transitions_mixin._sanitize_transition_fields(
+            {"summary": "Done", "description": "Some text"}
+        )
+        assert result["summary"] == "Done", "summary must not be wrapped"
+        assert result["description"] == "Some text", "description must not be wrapped"
+
+    def test_transition_reply_trimmed(self, transitions_mixin: TransitionsMixin):
+        """Transition reply has no description and no comments (trimmed re-fetch)."""
+        transitions_mixin.transition_issue("TEST-123", "10")
+
+        # Verify get_issue was called with limited fields and no comments
+        call_kwargs = transitions_mixin.get_issue.call_args[1]
+        assert "description" not in str(call_kwargs.get("fields", "") or "")
+        assert call_kwargs.get("comment_limit", None) == 0

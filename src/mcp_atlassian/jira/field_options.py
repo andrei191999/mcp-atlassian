@@ -3,6 +3,7 @@
 import logging
 
 from ..models.jira.field_option import FieldContext, FieldOption
+from ..utils.strict import raise_if_strict
 from .client import JiraClient
 
 logger = logging.getLogger("mcp-jira")
@@ -186,14 +187,20 @@ class FieldOptionsMixin(JiraClient):
             all_issue_types = self.get_project_issue_types(project_key)
             issue_type_id = None
             for it in all_issue_types:
-                if it.get("name", "").lower() == issue_type.lower():
+                if it.get("name", "").lower() == issue_type.lower() or str(
+                    it.get("id", "")
+                ) == issue_type:
                     issue_type_id = it.get("id")
                     break
 
             if not issue_type_id:
-                logger.warning(
-                    f"Issue type '{issue_type}' not found in project '{project_key}'"
+                available = [it.get("name", "") for it in all_issue_types]
+                msg = (
+                    f"Issue type '{issue_type}' not found in project '{project_key}'. "
+                    f"Available: {available}"
                 )
+                logger.warning(msg)
+                raise_if_strict(ValueError(msg))
                 return []
 
             # Step 2: Paginate through createmeta fields
@@ -226,10 +233,16 @@ class FieldOptionsMixin(JiraClient):
                 if start_at >= total or not field_entries:
                     break
 
+            msg = (
+                f"Field '{field_id}' is not on the create screen for "
+                f"{project_key}/{issue_type}"
+            )
+            raise_if_strict(ValueError(msg))
             return []
 
         except ValueError:
             raise
         except Exception as e:
+            raise_if_strict(e)
             logger.error(f"Error getting options for {field_id} via createmeta: {e}")
             return []

@@ -676,12 +676,36 @@ class IssuesMixin(
             # field during creation, so the post-creation call acts as a safety
             # net (similar to the epic two-step pattern).
             assignee_identifier = None
+            _assignee_ignored: list[dict[str, str]] = []
             if assignee:
-                try:
-                    assignee_identifier = self._get_account_id(assignee)
-                    self._add_assignee_to_fields(fields, assignee_identifier)
-                except ValueError as e:
-                    logger.warning(f"Could not resolve assignee: {str(e)}")
+                # A JSON-object string (e.g. '{"name": "jdoe"}') is forwarded as-is,
+                # matching how assign_issue / update_issue handle the dict form.
+                _assignee_dict: dict | None = None
+                if isinstance(assignee, str) and assignee.strip().startswith("{"):
+                    try:
+                        import json as _json
+                        _parsed = _json.loads(assignee)
+                        if isinstance(_parsed, dict):
+                            _assignee_dict = _parsed
+                    except (ValueError, TypeError):
+                        pass
+                if _assignee_dict is not None:
+                    fields["assignee"] = _assignee_dict
+                    # D20b fix: extract identifier for the post-create assign_issue call
+                    # (DC may ignore the assignee on create; the dedicated call is the
+                    # safety net — same as the lookup path)
+                    assignee_identifier = (
+                        _assignee_dict.get("accountId")
+                        or _assignee_dict.get("name")
+                        or _assignee_dict.get("key")
+                    )
+                else:
+                    try:
+                        assignee_identifier = self._get_account_id(assignee)
+                        self._add_assignee_to_fields(fields, assignee_identifier)
+                    except ValueError as e:
+                        logger.warning(f"Could not resolve assignee: {str(e)}")
+                        _assignee_ignored = [{"field": "assignee", "reason": str(e)}]
 
             # Add components if provided
             if components:
@@ -698,15 +722,11 @@ class IssuesMixin(
                             {"name": comp_name} for comp_name in valid_components
                         ]
 
-            # Resolve epic link aliases (epicKey, epic_link, etc.) before
-            # kwargs_copy so the alias is not double-processed.
+            # Resolve epic link aliases (epicKey, epic_link, etc.) before field processing.
             self._prepare_epic_link_fields(fields, kwargs)
 
-            # Make a copy of kwargs to preserve original values for two-step Epic creation
-            kwargs_copy = kwargs.copy()
-
             # Prepare epic fields if this is an epic
-            # This step now stores epic-specific fields in kwargs for post-creation update
+            # This step stores epic-specific fields in kwargs for post-creation update
             if self._is_epic_issue_type(issue_type):
                 self._prepare_epic_fields(fields, summary, kwargs)
 
@@ -717,8 +737,13 @@ class IssuesMixin(
             elif "parent" in kwargs:
                 self._prepare_parent_fields(fields, kwargs)
 
+            # Take the copy AFTER all prepare calls so consumed aliases (epic_name, etc.)
+            # are not reported as unknown. __epic_* keys are already skipped by
+            # _process_additional_fields, so they don't need filtering here.
+            kwargs_copy = kwargs.copy()
+
             # Process **kwargs using the dynamic field map
-            self._process_additional_fields(fields, kwargs_copy)
+            ignored_fields = self._process_additional_fields(fields, kwargs_copy)
 
             # Create the issue (use v3 API on Cloud for ADF description)
             has_adf = isinstance(fields.get("description"), dict)
@@ -755,7 +780,11 @@ class IssuesMixin(
                         f"Performing post-creation update for Epic {issue_key} with Epic-specific fields"
                     )
                     try:
-                        return self.update_epic_fields(issue_key, kwargs)
+                        epic_issue = self.update_epic_fields(issue_key, kwargs)
+                        epic_issue.custom_fields["ignored_fields"] = (
+                            _assignee_ignored + ignored_fields
+                        )
+                        return epic_issue
                     except Exception as update_error:
                         logger.error(
                             f"Error during post-creation update of Epic {issue_key}: {str(update_error)}"
@@ -770,7 +799,10 @@ class IssuesMixin(
                 msg = f"Unexpected return value type from `jira.get_issue`: {type(issue_data)}"
                 logger.error(msg)
                 raise TypeError(msg)
-            return JiraIssue.from_api_response(issue_data)
+            issue = JiraIssue.from_api_response(issue_data)
+            all_ignored = _assignee_ignored + ignored_fields
+            issue.custom_fields["ignored_fields"] = all_ignored
+            return issue
 
         except Exception as e:
             self._handle_create_issue_error(e, issue_type)
@@ -1000,7 +1032,7 @@ class IssuesMixin(
 
     def _process_additional_fields(
         self, fields: dict[str, Any], kwargs: dict[str, Any]
-    ) -> None:
+    ) -> list[dict[str, str]]:
         """
         Processes keyword arguments to add standard or custom fields to the issue fields dictionary.
         Uses the dynamic field map from FieldsMixin to identify field IDs.
@@ -1008,7 +1040,11 @@ class IssuesMixin(
         Args:
             fields: The fields dictionary to update
             kwargs: Additional fields provided via **kwargs
+
+        Returns:
+            List of dicts with 'field' and 'reason' for fields that were ignored.
         """
+        ignored: list[dict[str, str]] = []
         # Ensure field map is loaded/cached
         field_map = (
             self._generate_field_map()
@@ -1017,7 +1053,11 @@ class IssuesMixin(
             logger.error(
                 "Could not generate field map. Cannot process additional fields."
             )
-            return
+            # Report all kwargs as dropped (field schema unavailable)
+            for key in kwargs:
+                if not (key.startswith("__epic_") or key in ("parent", "assignee")):
+                    ignored.append({"field": key, "reason": "field schema unavailable"})
+            return ignored
 
         # Process each kwarg
         # Iterate over a copy to allow modification of the original kwargs if needed elsewhere
@@ -1062,6 +1102,13 @@ class IssuesMixin(
                 field_definition = self.get_field_by_id(
                     api_field_id
                 )  # From FieldsMixin
+                if field_definition is None and api_field_id not in field_map.values():
+                    # Cannot verify the field exists; report it as unknown
+                    logger.warning(
+                        f"Ignoring field '{key}' ({api_field_id}): not found in field schema."
+                    )
+                    ignored.append({"field": key, "reason": "unknown field"})
+                    continue
                 formatted_value = self._format_field_value_for_write(
                     api_field_id, value, field_definition
                 )
@@ -1071,14 +1118,19 @@ class IssuesMixin(
                         f"Added field '{api_field_id}' from kwarg '{key}': {formatted_value}"
                     )
                 else:
+                    reason = "value could not be formatted for Jira"
                     logger.warning(
                         f"Skipping field '{key}' due to formatting error or invalid value."
                     )
+                    ignored.append({"field": key, "reason": reason})
             else:
                 # 4. Unrecognized key - log a warning and skip
                 logger.warning(
                     f"Ignoring unrecognized field '{key}' passed via kwargs."
                 )
+                ignored.append({"field": key, "reason": "unknown field"})
+
+        return ignored
 
     def _handle_create_issue_error(self, exception: Exception, issue_type: str) -> None:
         """
@@ -1165,6 +1217,7 @@ class IssuesMixin(
             update_fields = fields or {}
             attachments_result = None
             preserve_description_media = False
+            update_ignored: list[dict[str, str]] = []
 
             # Convert description from Markdown to Jira format if present
             if "description" in update_fields and isinstance(
@@ -1237,9 +1290,10 @@ class IssuesMixin(
                     update_fields["description"] = self._markdown_to_jira(value)
                 else:
                     # Process regular fields using _process_additional_fields
-                    # Create a temporary dict with just this field
                     field_kwargs = {key: value}
-                    self._process_additional_fields(update_fields, field_kwargs)
+                    update_ignored.extend(
+                        self._process_additional_fields(update_fields, field_kwargs)
+                    )
 
             # Update the issue fields (use v3 API on Cloud for ADF description)
             if update_fields:
@@ -1306,6 +1360,7 @@ class IssuesMixin(
             if attachments_result:
                 issue.custom_fields["attachment_results"] = attachments_result
 
+            issue.custom_fields["ignored_fields"] = update_ignored
             return issue
 
         except Exception as e:

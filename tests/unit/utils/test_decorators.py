@@ -142,3 +142,28 @@ def test_handle_auth_errors_passes_through_no_response():
 
     with pytest.raises(HTTPError):
         Svc().fail()
+
+
+@pytest.mark.asyncio
+async def test_http_error_empty_message_uses_status_and_body():
+    """D16: HTTPError with an empty message uses HTTP status + body snippet."""
+    import json as _json
+
+    body = _json.dumps({"message": "null for uri: .../picker", "status-code": 404})
+    response = MagicMock()
+    response.status_code = 404
+    response.reason = "Not Found"
+    response.url = "https://jira.example.com/rest/api/2/projects/picker"
+    response.text = body
+
+    @handle_tool_errors
+    async def bad_tool():
+        raise HTTPError("", response=response)
+
+    with pytest.raises(ToolError) as exc:
+        await bad_tool()
+    msg = str(exc.value)
+    assert "404" in msg, f"Expected 404 in error message, got: {msg}"
+    assert "null for uri" in msg or body[:50] in msg, (
+        f"Expected body snippet in error message, got: {msg}"
+    )

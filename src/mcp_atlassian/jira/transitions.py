@@ -12,6 +12,10 @@ from .protocols import IssueOperationsProto, UsersOperationsProto
 
 logger = logging.getLogger("mcp-jira")
 
+# Only these fields accept a plain string wrapped as {name: ...} in transition payloads.
+# All other string values (text fields like summary/description) are passed through as-is.
+_TRANSITION_OPTION_FIELDS = frozenset({"resolution", "priority"})
+
 
 class TransitionsMixin(JiraClient, IssueOperationsProto, UsersOperationsProto):
     """Mixin for Jira transition operations."""
@@ -45,15 +49,18 @@ class TransitionsMixin(JiraClient, IssueOperationsProto, UsersOperationsProto):
 
                 # Extract the essential information
                 transition_info = {
-                    "id": transition.get("id", ""),
+                    "id": str(transition.get("id", "")),
                     "name": transition.get("name", ""),
                 }
 
                 # Handle "to" field in different formats
                 to_status = None
-                # Option 1: 'to' field with sub-fields
+                # Option 1: 'to' field as a dict (Cloud shape)
                 if "to" in transition and isinstance(transition["to"], dict):
                     to_status = transition["to"].get("name")
+                # Option 1b: 'to' field as a string (atlassian-python-api DC shape)
+                elif "to" in transition and isinstance(transition["to"], str):
+                    to_status = transition["to"]
                 # Option 2: 'to_status' field directly
                 elif "to_status" in transition:
                     to_status = transition.get("to_status")
@@ -220,8 +227,12 @@ class TransitionsMixin(JiraClient, IssueOperationsProto, UsersOperationsProto):
                 url = f"{base_url}/{issue_key}/transitions"
                 self.jira.post(url, data=payload)
 
-            # Return the updated issue
-            return self.get_issue(issue_key)
+            # D21: compact re-fetch (no description, no comments)
+            return self.get_issue(
+                issue_key,
+                fields="key,summary,status,assignee",
+                comment_limit=0,
+            )
         except ValueError as e:
             logger.error(f"Value error transitioning issue {issue_key}: {str(e)}")
             raise
@@ -344,17 +355,24 @@ class TransitionsMixin(JiraClient, IssueOperationsProto, UsersOperationsProto):
             if value is None:
                 continue
 
-            # Handle special case for assignee
+            # Assignee: DC uses {name:...}, Cloud uses accountId (D21)
             if key == "assignee" and isinstance(value, str):
-                try:
-                    # Check if _get_account_id is available (from UsersMixin)
-                    account_id = self._get_account_id(value)
-                    sanitized_fields[key] = {"accountId": account_id}
-                except Exception as e:  # noqa: BLE001 - Intentional fallback with logging
-                    error_msg = f"Could not resolve assignee '{value}': {str(e)}"
-                    logger.warning(error_msg)
-                    # Skip this field
-                    continue
+                if not self.config.is_cloud:
+                    # DC / Server: use the {name: ...} format directly
+                    sanitized_fields[key] = {"name": value}
+                else:
+                    try:
+                        account_id = self._get_account_id(value)
+                        sanitized_fields[key] = {"accountId": account_id}
+                    except Exception as e:  # noqa: BLE001
+                        logger.warning(
+                            f"Could not resolve assignee '{value}': {str(e)}"
+                        )
+                        continue
+            elif isinstance(value, str) and key in _TRANSITION_OPTION_FIELDS:
+                # D21: wrap known option-type fields as {name: value} for Jira API.
+                # Other string values (summary, description, etc.) pass through.
+                sanitized_fields[key] = {"name": value}
             else:
                 sanitized_fields[key] = value
 
