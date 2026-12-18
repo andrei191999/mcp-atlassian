@@ -398,11 +398,11 @@ On Server/DC, transition assignee fields must use `{"name": ...}` not `accountId
 **Files changed:**
 - `src/mcp_atlassian/jira/issues.py` — serialize the default field set in sorted order
 - `src/mcp_atlassian/jira/search.py` — same, for search field defaults
-- `src/mcp_atlassian/servers/jira.py` — same, for tool-level defaults and descriptions
+- `src/mcp_atlassian/servers/jira.py` — same, for tool-level defaults (descriptions are unchanged)
 - `tests/unit/jira/test_constants.py`, `tests/unit/jira/test_issues.py`, `tests/unit/jira/test_search.py`, `tests/unit/servers/test_jira_server.py` — ordering assertions
 
 **Rationale:**
-`DEFAULT_READ_JIRA_FIELDS` is a set, so joining it produced a different field string between processes (hash randomisation). That made request URLs and tool descriptions non-deterministic, which defeats caching and makes diffs and tests flaky. The fields are now joined from `sorted(...)`. `attachment` is deliberately not part of the defaults and `get_project_versions` is untouched.
+`DEFAULT_READ_JIRA_FIELDS` is a set, so joining it produced a different field string between processes (hash randomisation). That made the tool-schema fingerprint and default field strings differ between processes started with different `PYTHONHASHSEED` values, which makes diffs and tests flaky. The fields are now joined from `sorted(...)`. `attachment` is deliberately not part of the defaults and `get_project_versions` is untouched.
 
 **Re-applying on upstream upgrade:**
 1. If upstream already contains PR #1685, drop this patch.
@@ -424,10 +424,12 @@ On Server/DC, transition assignee fields must use `{"name": ...}` not `accountId
 
 **Rationale:**
 Uploading a local file on behalf of an agent is a data-exfiltration risk, so the tool is deliberately strict:
-- The file is opened once (no check-then-open gap) and all checks run against that handle.
-- The path must stay lexically inside the working directory; every component is walked and symlinks / Windows reparse points (junctions) are rejected; dot-components (dotfiles and dot-directories) are blocked.
-- Windows: NTFS alternate data stream syntax, 8.3 short names and reserved device names are rejected, and the final handle path is re-checked against the allowed root.
+- Before the open: containment in the working directory, the dot-component policy (dotfiles and dot-directories blocked) and the symlink / Windows reparse-point (junction) chain walk all run on the lexical path.
+- The file is then opened once. After the open, `S_ISREG`, an `(ino, dev)` match and the size cap are checked on the handle (all platforms).
+- Windows only: the containment and dotfile policy are re-checked on the opened handle's final path (`GetFinalPathNameByHandleW`); 8.3 short names are expanded and then checked against the dotfile policy (not rejected outright); NTFS alternate data stream syntax and reserved device names are rejected.
 - Size is capped at 50 MiB by default (override with `JIRA_UPLOAD_ATTACHMENTS_MAX_BYTES`); at most 20 files per call.
+
+**Residual:** On POSIX, an ancestor directory swapped between the chain walk and the open is not caught (`O_NOFOLLOW` covers only the final component; exploiting this needs a concurrent same-user attacker). File growth after `fstat` is not capped while streaming. Hardlinks inside the working directory are not detected.
 
 **Re-applying on upstream upgrade:**
 1. If upstream adds its own upload tool, reconcile the path-safety rules rather than dropping them.
@@ -441,7 +443,7 @@ Uploading a local file on behalf of an agent is a data-exfiltration risk, so the
 **Commit:** `3d3c453`
 **Files changed:**
 - `src/mcp_atlassian/jira/users.py` — `get_current_user()` calls `myself()` and returns a compact dict (name, key, account_id, display_name, email, active); errors propagate
-- `src/mcp_atlassian/servers/jira.py` — new `whoami` read tool (`toolset:jira_users`)
+- `src/mcp_atlassian/servers/jira.py` — new `whoami` read tool (`toolset:jira_users`) with one optional parameter, `include_email` (bool, default true); when false the `email` key is omitted. The parameter exists because zero-argument tools break OpenAI/LiteLLM gateways (every tool must have at least one input property, enforced by `test_schema_compatibility.py`)
 - `tests/unit/jira/test_users.py`, `tests/unit/servers/test_jira_server.py` — new tests
 - `tests/unit/utils/test_toolsets.py` — Jira tool count +1
 
