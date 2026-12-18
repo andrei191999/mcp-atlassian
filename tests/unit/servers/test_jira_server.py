@@ -513,6 +513,7 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
         update_sprint,
         update_version,
         upload_attachment,
+        whoami,
     )
 
     jira_sub_mcp = FastMCP(name="TestJiraSubMCP")
@@ -552,6 +553,7 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
     jira_sub_mcp.add_tool(get_link_types)
     jira_sub_mcp.add_tool(get_user_profile)
     jira_sub_mcp.add_tool(search_assignable_users)
+    jira_sub_mcp.add_tool(whoami)
     jira_sub_mcp.add_tool(create_issue)
     jira_sub_mcp.add_tool(create_customer_request)
     jira_sub_mcp.add_tool(batch_create_issues)
@@ -1214,6 +1216,25 @@ async def test_get_user_profile_tool_not_found(jira_client, mock_jira_fetcher):
     assert "error" in result_data
     assert "not found" in result_data["error"]
     assert result_data["user_identifier"] == "nonexistent@example.com"
+
+
+@pytest.mark.anyio
+async def test_whoami_tool_returns_compact_user(jira_client, mock_jira_fetcher):
+    """Test the whoami tool returns the compact current-user JSON."""
+    expected = {
+        "name": "jdoe",
+        "key": "JIRAUSER10000",
+        "account_id": None,
+        "display_name": "J Doe",
+        "email": "jdoe@example.com",
+        "active": True,
+    }
+    mock_jira_fetcher.get_current_user.return_value = expected
+
+    response = await jira_client.call_tool("jira_whoami", {})
+
+    mock_jira_fetcher.get_current_user.assert_called_once_with()
+    assert json.loads(response.content[0].text) == expected
 
 
 @pytest.mark.anyio

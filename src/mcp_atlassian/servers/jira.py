@@ -314,6 +314,28 @@ async def get_user_profile(
 
 @jira_mcp.tool(
     tags={"jira", "read", "toolset:jira_users"},
+    annotations={"title": "Current Jira User", "readOnlyHint": True},
+)
+async def whoami(ctx: Context) -> str:
+    """
+    Return a compact profile of the currently authenticated Jira user.
+
+    Args:
+        ctx: The FastMCP context.
+
+    Returns:
+        JSON string with name, key, account_id, display_name, email and active.
+
+    Raises:
+        ValueError: If the Jira client is not configured or available.
+    """
+    jira = await get_jira_fetcher(ctx)
+    user = await run_jira_fetcher_call(jira.get_current_user)
+    return json.dumps(user, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
+    tags={"jira", "read", "toolset:jira_users"},
     annotations={"title": "Search Assignable Users", "readOnlyHint": True},
 )
 async def search_assignable_users(
