@@ -394,7 +394,7 @@ On Server/DC, transition assignee fields must use `{"name": ...}` not `accountId
 ## Patch 20 — D23: Deterministic serialization of DEFAULT_READ_JIRA_FIELDS
 
 **Upstream:** cherry-pick of upstream commit `0a5d242` (PR #1685)
-**Commit:** `828687e`
+**Commit:** `d47ae52`
 **Files changed:**
 - `src/mcp_atlassian/jira/issues.py` — serialize the default field set in sorted order
 - `src/mcp_atlassian/jira/search.py` — same, for search field defaults
@@ -413,7 +413,7 @@ On Server/DC, transition assignee fields must use `{"name": ...}` not `accountId
 
 ## Patch 21 — D24: jira_upload_attachment (hardened local-file upload)
 
-**Commits:** `06756ea` (tool + hardening), `22bbc84` (NTFS stream syntax rejection, final handle-path re-check)
+**Commits:** `ef1c673` (tool + hardening), `8261ecd` (NTFS stream syntax rejection, final handle-path re-check)
 **Files changed:**
 - `src/mcp_atlassian/jira/attachments.py` — safe single-open upload helpers and `upload_attachment(s)` mixin methods; handles the Server/DC list-shaped upload response (id taken from the first element) and reports success correctly
 - `src/mcp_atlassian/servers/jira.py` — new `upload_attachment` tool, tagged `write`, `meta=WRITE_TOOL_META`, `@check_write_access`
@@ -440,7 +440,7 @@ Uploading a local file on behalf of an agent is a data-exfiltration risk, so the
 
 ## Patch 22 — D25: jira_whoami
 
-**Commit:** `3d3c453`
+**Commits:** `7a6dc1f`, `38b1455` (optional `include_email` parameter)
 **Files changed:**
 - `src/mcp_atlassian/jira/users.py` — `get_current_user()` calls `myself()` and returns a compact dict (name, key, account_id, display_name, email, active); errors propagate
 - `src/mcp_atlassian/servers/jira.py` — new `whoami` read tool (`toolset:jira_users`) with one optional parameter, `include_email` (bool, default true); when false the `email` key is omitted. The parameter exists because zero-argument tools break OpenAI/LiteLLM gateways (every tool must have at least one input property, enforced by `test_schema_compatibility.py`)
@@ -458,7 +458,7 @@ Agents need to know which identity the server authenticates as (for "assigned to
 
 ## Patch 23 — D26: DC-safe jira_link_to_epic via Agile REST API
 
-**Commit:** `e83b7fc`
+**Commits:** `7e0c75e`, `e4f8aa0` (key/issuetype hardening, docstring)
 **Files changed:**
 - `src/mcp_atlassian/jira/epics.py` — `link_issue_to_epic_dc()` validates both issue keys, checks the target is an Epic, then POSTs to `rest/agile/1.0/epic/{epic}/issue`; `link_issue_to_epic()` dispatches to it when not Cloud
 - `src/mcp_atlassian/servers/jira.py` — `link_to_epic` tool uses the DC path on non-Cloud instances
