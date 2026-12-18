@@ -1128,6 +1128,27 @@ class TestLinkIssueToEpicDataCenter:
 
         dc_fetcher.jira.post.assert_not_called()
 
+    def test_link_issue_to_epic_dc_rejects_trailing_newline_key(
+        self, dc_fetcher: JiraFetcher
+    ):
+        with pytest.raises(ValueError, match="Invalid"):
+            dc_fetcher.link_issue_to_epic_dc("PROJ-10", "PROJ-1\n")
+
+        dc_fetcher.jira.get_issue.assert_not_called()
+
+    def test_link_issue_to_epic_dc_null_issuetype_is_not_an_epic(
+        self, dc_fetcher: JiraFetcher
+    ):
+        dc_fetcher.jira.get_issue.side_effect = lambda key, **kw: {
+            "key": key,
+            "fields": {"issuetype": None, "summary": key},
+        }
+
+        with pytest.raises(ValueError, match="is not an Epic"):
+            dc_fetcher.link_issue_to_epic_dc("PROJ-10", "PROJ-1")
+
+        dc_fetcher.jira.post.assert_not_called()
+
     def test_link_issue_to_epic_dc_rejects_malformed_key(self, dc_fetcher: JiraFetcher):
         with pytest.raises(ValueError, match="Invalid"):
             dc_fetcher.link_issue_to_epic_dc("PROJ-10", "../../x")

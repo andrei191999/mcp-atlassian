@@ -302,7 +302,7 @@ class EpicsMixin(
             ValueError: If a key is malformed or epic_key is not an Epic
         """
         for key in (issue_key, epic_key):
-            if not isinstance(key, str) or not _ISSUE_KEY_RE.match(key):
+            if not isinstance(key, str) or not _ISSUE_KEY_RE.fullmatch(key):
                 raise ValueError(f"Invalid issue key: {key!r}")
 
         self.jira.get_issue(issue_key, fields="issuetype,summary")
@@ -311,7 +311,7 @@ class EpicsMixin(
             raise TypeError(
                 f"Unexpected return value type from `jira.get_issue`: {type(epic)}"
             )
-        issue_type = (epic.get("fields") or {}).get("issuetype", {}).get("name", "")
+        issue_type = ((epic.get("fields") or {}).get("issuetype") or {}).get("name", "")
         if str(issue_type).lower() != "epic":
             raise ValueError(f"Error linking issue to epic: {epic_key} is not an Epic")
 

@@ -2728,7 +2728,8 @@ async def link_to_epic(
         epic_key: The key of the epic to link to.
 
     Returns:
-        JSON string representing the updated issue object.
+        JSON string. On Server/DC: {"message", "issue_key", "epic_key"}.
+        On Cloud: the updated issue object.
 
     Raises:
         ValueError: If in read-only mode or Jira client unavailable.
