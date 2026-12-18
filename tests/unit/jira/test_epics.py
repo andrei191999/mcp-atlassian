@@ -1031,3 +1031,122 @@ class TestEpicFieldDynamicDetection:
             key="TEST-123",
             id="123456",
         )
+
+
+class TestLinkIssueToEpicDataCenter:
+    """Server/DC epic linking goes through the Agile REST API only."""
+
+    @pytest.fixture
+    def dc_fetcher(self) -> JiraFetcher:
+        from unittest.mock import patch
+
+        from mcp_atlassian.jira.config import JiraConfig
+
+        config = JiraConfig(
+            url="https://jira.example.com",
+            auth_type="pat",
+            personal_token="tok",
+        )
+        with patch("atlassian.Jira"):
+            fetcher = JiraFetcher(config=config)
+        fetcher.jira = MagicMock()
+        fetcher.get_field_ids_to_epic = MagicMock()
+        return fetcher
+
+    @staticmethod
+    def _issue(key: str, type_name: str) -> dict:
+        return {
+            "key": key,
+            "fields": {"issuetype": {"name": type_name}, "summary": key},
+        }
+
+    def test_fixture_is_dc(self, dc_fetcher: JiraFetcher):
+        assert dc_fetcher.config.is_cloud is False
+
+    def test_link_issue_to_epic_dc_uses_agile_api_only(self, dc_fetcher: JiraFetcher):
+        dc_fetcher.jira.get_issue.side_effect = lambda key, **kw: {
+            "PROJ-10": self._issue("PROJ-10", "Task"),
+            "PROJ-1": self._issue("PROJ-1", "Epic"),
+        }[key]
+        dc_fetcher.jira.post.return_value = None  # 204 No Content
+
+        result = dc_fetcher.link_issue_to_epic_dc("PROJ-10", "PROJ-1")
+
+        dc_fetcher.jira.post.assert_called_once_with(
+            "rest/agile/1.0/epic/PROJ-1/issue", json={"issues": ["PROJ-10"]}
+        )
+        assert dc_fetcher.jira.update_issue.call_count == 0
+        dc_fetcher.get_field_ids_to_epic.assert_not_called()
+        assert result == {
+            "message": "Issue PROJ-10 has been linked to epic PROJ-1.",
+            "issue_key": "PROJ-10",
+            "epic_key": "PROJ-1",
+        }
+
+    def test_link_issue_to_epic_routes_to_agile_on_dc(self, dc_fetcher: JiraFetcher):
+        dc_fetcher.jira.get_issue.side_effect = lambda key, **kw: {
+            "PROJ-10": self._issue("PROJ-10", "Task"),
+            "PROJ-1": self._issue("PROJ-1", "Epic"),
+        }[key]
+        dc_fetcher.jira.post.return_value = None
+        dc_fetcher.get_issue = MagicMock(return_value=JiraIssue(key="PROJ-10"))
+
+        result = dc_fetcher.link_issue_to_epic("PROJ-10", "PROJ-1")
+
+        dc_fetcher.jira.post.assert_called_once_with(
+            "rest/agile/1.0/epic/PROJ-1/issue", json={"issues": ["PROJ-10"]}
+        )
+        assert dc_fetcher.jira.update_issue.call_count == 0
+        dc_fetcher.get_field_ids_to_epic.assert_not_called()
+        assert result.key == "PROJ-10"
+
+    def test_link_issue_to_epic_dc_rejects_non_epic(self, dc_fetcher: JiraFetcher):
+        dc_fetcher.jira.get_issue.side_effect = lambda key, **kw: {
+            "PROJ-10": self._issue("PROJ-10", "Task"),
+            "PROJ-2": self._issue("PROJ-2", "Task"),
+        }[key]
+
+        with pytest.raises(ValueError, match="is not an Epic"):
+            dc_fetcher.link_issue_to_epic_dc("PROJ-10", "PROJ-2")
+
+        dc_fetcher.jira.post.assert_not_called()
+
+    def test_link_issue_to_epic_dc_missing_issue_propagates(
+        self, dc_fetcher: JiraFetcher
+    ):
+        from requests.exceptions import HTTPError
+
+        def get_issue(key, **kw):
+            if key == "PROJ-10":
+                raise HTTPError("404 Not Found")
+            return self._issue(key, "Epic")
+
+        dc_fetcher.jira.get_issue.side_effect = get_issue
+
+        with pytest.raises(HTTPError):
+            dc_fetcher.link_issue_to_epic_dc("PROJ-10", "PROJ-1")
+
+        dc_fetcher.jira.post.assert_not_called()
+
+    def test_link_issue_to_epic_dc_rejects_malformed_key(self, dc_fetcher: JiraFetcher):
+        with pytest.raises(ValueError, match="Invalid"):
+            dc_fetcher.link_issue_to_epic_dc("PROJ-10", "../../x")
+
+        dc_fetcher.jira.get_issue.assert_not_called()
+        dc_fetcher.jira.post.assert_not_called()
+
+    def test_link_issue_to_epic_dc_propagates_agile_error_without_customfield_fallback(
+        self, dc_fetcher: JiraFetcher
+    ):
+        from requests.exceptions import HTTPError
+
+        dc_fetcher.jira.get_issue.side_effect = lambda key, **kw: {
+            "PROJ-10": self._issue("PROJ-10", "Task"),
+            "PROJ-1": self._issue("PROJ-1", "Epic"),
+        }[key]
+        dc_fetcher.jira.post.side_effect = HTTPError("403 Forbidden")
+
+        with pytest.raises(HTTPError):
+            dc_fetcher.link_issue_to_epic_dc("PROJ-10", "PROJ-1")
+
+        assert dc_fetcher.jira.update_issue.call_count == 0

@@ -4498,3 +4498,24 @@ async def test_upload_attachment_tool_rejects_invalid_issue_key(
             {"issue_key": "not a key", "file_paths": ["a.txt"]},
         )
     mock_jira_fetcher.upload_attachments.assert_not_called()
+
+
+@pytest.mark.anyio
+async def test_link_to_epic_tool_dc_returns_trimmed_reply(
+    jira_client, mock_jira_fetcher
+):
+    """On Server/DC the tool uses the Agile path and returns a trimmed reply."""
+    mock_jira_fetcher.config.is_cloud = False
+    mock_jira_fetcher.link_issue_to_epic_dc.return_value = {}
+
+    response = await jira_client.call_tool(
+        "jira_link_to_epic", {"issue_key": "PROJ-10", "epic_key": "PROJ-1"}
+    )
+
+    mock_jira_fetcher.link_issue_to_epic_dc.assert_called_once_with("PROJ-10", "PROJ-1")
+    mock_jira_fetcher.link_issue_to_epic.assert_not_called()
+    assert json.loads(response.content[0].text) == {
+        "message": "Issue PROJ-10 has been linked to epic PROJ-1.",
+        "issue_key": "PROJ-10",
+        "epic_key": "PROJ-1",
+    }

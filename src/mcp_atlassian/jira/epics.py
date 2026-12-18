@@ -1,6 +1,7 @@
 """Module for Jira epic operations."""
 
 import logging
+import re
 from typing import Any
 
 from ..models.jira import JiraIssue
@@ -13,6 +14,8 @@ from .protocols import (
 )
 
 logger = logging.getLogger("mcp-jira")
+
+_ISSUE_KEY_RE = re.compile(r"^[A-Z][A-Z0-9_]+-\d+(?:-\d+)*$")
 
 
 class EpicsMixin(
@@ -290,6 +293,37 @@ class EpicsMixin(
         logger.debug("Could not determine Epic Color field ID")
         return None
 
+    def link_issue_to_epic_dc(self, issue_key: str, epic_key: str) -> dict[str, str]:
+        """Link an issue to an epic on Server/DC via the Agile REST API.
+
+        Never guesses parent or custom fields; errors propagate unchanged.
+
+        Raises:
+            ValueError: If a key is malformed or epic_key is not an Epic
+        """
+        for key in (issue_key, epic_key):
+            if not isinstance(key, str) or not _ISSUE_KEY_RE.match(key):
+                raise ValueError(f"Invalid issue key: {key!r}")
+
+        self.jira.get_issue(issue_key, fields="issuetype,summary")
+        epic = self.jira.get_issue(epic_key, fields="issuetype,summary")
+        if not isinstance(epic, dict):
+            raise TypeError(
+                f"Unexpected return value type from `jira.get_issue`: {type(epic)}"
+            )
+        issue_type = (epic.get("fields") or {}).get("issuetype", {}).get("name", "")
+        if str(issue_type).lower() != "epic":
+            raise ValueError(f"Error linking issue to epic: {epic_key} is not an Epic")
+
+        self.jira.post(
+            f"rest/agile/1.0/epic/{epic_key}/issue", json={"issues": [issue_key]}
+        )
+        return {
+            "message": f"Issue {issue_key} has been linked to epic {epic_key}.",
+            "issue_key": issue_key,
+            "epic_key": epic_key,
+        }
+
     def link_issue_to_epic(self, issue_key: str, epic_key: str) -> JiraIssue:
         """
         Link an existing issue to an epic.
@@ -305,6 +339,11 @@ class EpicsMixin(
             ValueError: If the epic_key is not an actual epic
             Exception: If there is an error linking the issue to the epic
         """
+        if not self.config.is_cloud:
+            # Server/DC: Agile API only, no parent/custom-field guessing.
+            self.link_issue_to_epic_dc(issue_key, epic_key)
+            return self.get_issue(issue_key)
+
         try:
             # Verify that both issue and epic exist
             issue = self.jira.get_issue(issue_key)

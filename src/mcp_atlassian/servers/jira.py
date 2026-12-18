@@ -2725,6 +2725,14 @@ async def link_to_epic(
         ValueError: If in read-only mode or Jira client unavailable.
     """
     jira = await get_jira_fetcher(ctx)
+    if not jira.config.is_cloud:
+        await run_jira_fetcher_call(jira.link_issue_to_epic_dc, issue_key, epic_key)
+        dc_result = {
+            "message": f"Issue {issue_key} has been linked to epic {epic_key}.",
+            "issue_key": issue_key,
+            "epic_key": epic_key,
+        }
+        return json.dumps(dc_result, indent=2, ensure_ascii=False)
     issue = jira.link_issue_to_epic(issue_key, epic_key)
     result = {
         "message": f"Issue {issue_key} has been linked to epic {epic_key}.",
