@@ -316,12 +316,19 @@ async def get_user_profile(
     tags={"jira", "read", "toolset:jira_users"},
     annotations={"title": "Current Jira User", "readOnlyHint": True},
 )
-async def whoami(ctx: Context) -> str:
+async def whoami(
+    ctx: Context,
+    include_email: Annotated[
+        bool,
+        Field(description="Include the email address in the result (default true)."),
+    ] = True,
+) -> str:
     """
     Return a compact profile of the currently authenticated Jira user.
 
     Args:
         ctx: The FastMCP context.
+        include_email: Whether to include the email address (default True).
 
     Returns:
         JSON string with name, key, account_id, display_name, email and active.
@@ -331,6 +338,8 @@ async def whoami(ctx: Context) -> str:
     """
     jira = await get_jira_fetcher(ctx)
     user = await run_jira_fetcher_call(jira.get_current_user)
+    if not include_email:
+        user = {k: v for k, v in user.items() if k != "email"}
     return json.dumps(user, indent=2, ensure_ascii=False)
 
 

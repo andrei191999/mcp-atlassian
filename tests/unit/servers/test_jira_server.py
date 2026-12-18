@@ -1238,6 +1238,27 @@ async def test_whoami_tool_returns_compact_user(jira_client, mock_jira_fetcher):
 
 
 @pytest.mark.anyio
+async def test_whoami_tool_include_email_false_omits_email(
+    jira_client, mock_jira_fetcher
+):
+    """include_email=False drops the email key; other keys are unchanged."""
+    user = {
+        "name": "jdoe",
+        "key": "JIRAUSER10000",
+        "account_id": None,
+        "display_name": "J Doe",
+        "email": "jdoe@example.com",
+        "active": True,
+    }
+    mock_jira_fetcher.get_current_user.return_value = dict(user)
+
+    response = await jira_client.call_tool("jira_whoami", {"include_email": False})
+
+    expected = {k: v for k, v in user.items() if k != "email"}
+    assert json.loads(response.content[0].text) == expected
+
+
+@pytest.mark.anyio
 async def test_search_assignable_users_tool_success(jira_client, mock_jira_fetcher):
     """Test the search_assignable_users tool returns assignable users."""
     user = MagicMock()
