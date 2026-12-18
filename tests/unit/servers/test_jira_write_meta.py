@@ -5,7 +5,7 @@ from fastmcp import Client
 
 from mcp_atlassian.servers.jira import jira_mcp
 
-EXPECTED_WRITE_COUNT = 25
+EXPECTED_WRITE_COUNT = 26
 
 
 @pytest.mark.anyio
@@ -27,8 +27,8 @@ async def test_write_tools_have_meta_and_read_tools_do_not():
 
 
 @pytest.mark.anyio
-async def test_exactly_25_write_tagged_tools():
-    """Exactly 25 tools are tagged 'write'; fails if upstream adds or removes one."""
+async def test_exactly_26_write_tagged_tools():
+    """Exactly 26 tools are tagged 'write'; fails if upstream adds or removes one."""
     tools = await jira_mcp.list_tools()
     write_tools = [t for t in tools if "write" in (t.tags or set())]
     assert len(write_tools) == EXPECTED_WRITE_COUNT, (

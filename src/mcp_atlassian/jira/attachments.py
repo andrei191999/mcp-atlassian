@@ -4,6 +4,7 @@ import logging
 import mimetypes
 import os
 import re
+import stat
 import sys
 import tempfile
 from pathlib import Path
@@ -24,6 +25,11 @@ logger = logging.getLogger("mcp-jira")
 # Default size cap for save_issue_attachments (50 MB).
 _SAVE_DEFAULT_MAX_BYTES = 50 * 1024 * 1024
 _SAVE_MAX_BYTES_ENV = "JIRA_SAVE_ATTACHMENTS_MAX_BYTES"
+
+# Upload limits for jira_upload_attachment (D24).
+_UPLOAD_DEFAULT_MAX_BYTES = 50 * 1024 * 1024
+_UPLOAD_MAX_BYTES_ENV = "JIRA_UPLOAD_ATTACHMENTS_MAX_BYTES"
+_UPLOAD_MAX_FILES = 20
 
 # Characters Windows forbids in file names (also replaced on POSIX for portability).
 _UNSAFE_FILENAME_CHARS = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
@@ -116,6 +122,75 @@ def _check_no_symlinks_in_chain(cwd: Path, target: Path) -> None:
             if st.st_file_attributes & reparse_flag:
                 msg = f"Reparse point (junction/symlink) detected: {current}"
                 raise ValueError(msg)
+
+
+def _upload_max_bytes() -> int:
+    """Return the per-file upload byte cap, from env or the 50 MB default."""
+    raw = os.environ.get(_UPLOAD_MAX_BYTES_ENV, "")
+    try:
+        value = int(raw) if raw.strip() else _UPLOAD_DEFAULT_MAX_BYTES
+    except ValueError:
+        return _UPLOAD_DEFAULT_MAX_BYTES
+    return value if value > 0 else _UPLOAD_DEFAULT_MAX_BYTES
+
+
+def _win_long_path(path: str) -> str:
+    """Expand Windows 8.3 short names in *path* (no-op elsewhere or on failure)."""
+    if sys.platform != "win32":
+        return path
+    import ctypes
+
+    buf = ctypes.create_unicode_buffer(32768)
+    n = ctypes.windll.kernel32.GetLongPathNameW(path, buf, len(buf))  # type: ignore[attr-defined]
+    return buf.value if 0 < n < len(buf) else path
+
+
+def _validate_upload_file_path(file_path: str) -> str:
+    """Return a validated, lexical absolute path for an upload source.
+
+    Raises ValueError unless *file_path* is lexically inside the working
+    directory (not the directory itself), has no dot-prefixed component
+    (dotfile policy), and has no symlink/junction/reparse point in its chain.
+    The returned path is the lexical one (never resolved) so the caller can
+    open exactly what was validated; the caller must still lstat/open/fstat
+    to close the check-to-open race.
+    """
+    cwd = os.path.abspath(os.getcwd())
+    if os.path.isabs(file_path):
+        lex_path = os.path.normpath(file_path)
+    else:
+        lex_path = os.path.normpath(os.path.join(cwd, file_path))
+
+    outside = f"Path is outside the working directory: {file_path}"
+    try:
+        common = os.path.commonpath([cwd, lex_path])
+    except ValueError as e:  # e.g. different Windows drives
+        raise ValueError(outside) from e
+    if os.path.normcase(common) != os.path.normcase(cwd) or os.path.normcase(
+        lex_path
+    ) == os.path.normcase(cwd):
+        raise ValueError(outside)
+
+    # Dotfile policy: block .env, .git/, .ssh/, .claude/, .jira-attachments/, ...
+    # Check both the lexical form and (Windows) the 8.3-expanded form, since
+    # e.g. a ".git" directory can be reached through its short name.
+    forms = [(cwd, lex_path)]
+    long_cwd, long_path = _win_long_path(cwd), _win_long_path(lex_path)
+    if (long_cwd, long_path) != (cwd, lex_path):
+        forms.append((long_cwd, long_path))
+    for base, target in forms:
+        try:
+            rel_parts = Path(os.path.relpath(target, base)).parts
+        except ValueError as e:
+            raise ValueError(outside) from e
+        if any(part.startswith(".") for part in rel_parts):
+            raise ValueError(
+                f"Rejected by dotfile policy (dot-prefixed path component): "
+                f"{file_path}"
+            )
+
+    _check_no_symlinks_in_chain(Path(cwd), Path(lex_path))
+    return lex_path
 
 
 def _check_dir_safe(directory: Path, cwd: Path) -> None:
@@ -709,15 +784,20 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
         return result
 
     def upload_attachment(self, issue_key: str, file_path: str) -> dict[str, Any]:
-        """
-        Upload a single attachment to a Jira issue.
+        """Upload a single local file to a Jira issue.
+
+        The source must be a regular file inside the server working directory,
+        reachable without symlinks/junctions or dot-prefixed path components,
+        and no larger than JIRA_UPLOAD_ATTACHMENTS_MAX_BYTES (default 50 MB).
+        Validation failures are returned as ``{"success": False, "error": ...}``.
 
         Args:
             issue_key: The Jira issue key (e.g., 'PROJ-123')
-            file_path: The path to the file to upload
+            file_path: Path of the file to upload (relative to the working dir)
 
         Returns:
-            A dictionary with upload result information
+            ``{"success", "issue_key", "filename", "size", "id"}`` on success,
+            otherwise ``{"success": False, "error": str}``.
         """
         if not issue_key:
             logger.error("No issue key provided for attachment upload")
@@ -728,45 +808,69 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
             return {"success": False, "error": "No file path provided"}
 
         try:
-            # Confine the upload source to the workspace before it is read: reject
-            # traversal/absolute paths that escape CWD (arbitrary file read /
-            # exfiltration via a caller-supplied file_path).
-            file_path = str(validate_safe_path(file_path))
+            lex_path = _validate_upload_file_path(file_path)
+            filename = os.path.basename(lex_path)
+            max_bytes = _upload_max_bytes()
 
-            # Check if file exists
-            if not os.path.exists(file_path):
-                logger.error(f"File not found: {file_path}")
-                return {"success": False, "error": f"File not found: {file_path}"}
+            lst = os.lstat(lex_path)
+            if not stat.S_ISREG(lst.st_mode):
+                raise ValueError(f"Not a regular file: {file_path}")
 
-            logger.info(f"Uploading attachment from {file_path} to issue {issue_key}")
+            # Single open: every check after this point is on the opened handle,
+            # so a path swap after lstat cannot redirect the upload. O_NOFOLLOW /
+            # O_NONBLOCK (POSIX) refuse a swapped-in symlink or block on a FIFO.
+            extra = getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+            with open(
+                lex_path,
+                "rb",
+                opener=lambda p, flags: os.open(p, flags | extra),
+            ) as fh:
+                fst = os.fstat(fh.fileno())
+                if not stat.S_ISREG(fst.st_mode):
+                    raise ValueError(f"Not a regular file: {file_path}")
+                if fst.st_ino != 0 and (fst.st_ino, fst.st_dev) != (
+                    lst.st_ino,
+                    lst.st_dev,
+                ):
+                    raise ValueError(
+                        f"File changed between check and open: {file_path}"
+                    )
+                if fst.st_size > max_bytes:
+                    raise ValueError(
+                        f"File size {fst.st_size} exceeds the upload limit of "
+                        f"{max_bytes} bytes ({_UPLOAD_MAX_BYTES_ENV}): {file_path}"
+                    )
 
-            # Use the Jira API to upload the file
-            filename = os.path.basename(file_path)
-            with open(file_path, "rb") as file:
-                attachment = self.jira.add_attachment(
-                    issue_key=issue_key, filename=file_path
+                logger.info(f"Uploading attachment {filename} to issue {issue_key}")
+                attachment = self.jira.add_attachment_object(
+                    issue_key=issue_key, attachment=fh
                 )
 
-            if attachment:
-                file_size = os.path.getsize(file_path)
-                logger.info(
-                    f"Successfully uploaded attachment {filename} to {issue_key} (size: {file_size} bytes)"
-                )
-                return {
-                    "success": True,
-                    "issue_key": issue_key,
-                    "filename": filename,
-                    "size": file_size,
-                    "id": attachment.get("id")
-                    if isinstance(attachment, dict)
-                    else None,
-                }
-            else:
+            att_id = None
+            if isinstance(attachment, list):
+                if attachment and isinstance(attachment[0], dict):
+                    att_id = attachment[0].get("id")
+            elif isinstance(attachment, dict):
+                att_id = attachment.get("id")
+
+            if not attachment:
                 logger.error(f"Failed to upload attachment {filename} to {issue_key}")
                 return {
                     "success": False,
                     "error": f"Failed to upload attachment {filename} to {issue_key}",
                 }
+
+            logger.info(
+                f"Successfully uploaded attachment {filename} to {issue_key} "
+                f"(size: {fst.st_size} bytes)"
+            )
+            return {
+                "success": True,
+                "issue_key": issue_key,
+                "filename": filename,
+                "size": fst.st_size,
+                "id": att_id,
+            }
 
         except Exception as e:
             error_msg = str(e)
@@ -776,27 +880,32 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
     def upload_attachments(
         self, issue_key: str, file_paths: list[str]
     ) -> dict[str, Any]:
-        """
-        Upload multiple attachments to a Jira issue.
+        """Upload multiple local files to a Jira issue.
 
         Args:
             issue_key: The Jira issue key (e.g., 'PROJ-123')
-            file_paths: List of paths to files to upload
+            file_paths: Paths of files to upload (1 to 20)
 
         Returns:
-            A dictionary with upload results
+            ``{"success", "issue_key", "total", "uploaded", "failed"}``;
+            ``success`` is True only if every file uploaded.
+
+        Raises:
+            ValueError: if *file_paths* is empty or has more than 20 entries.
         """
         if not issue_key:
             logger.error("No issue key provided for attachment upload")
             return {"success": False, "error": "No issue key provided"}
 
         if not file_paths:
-            logger.error("No file paths provided for attachment upload")
-            return {"success": False, "error": "No file paths provided"}
+            raise ValueError("No file paths provided")
+        if len(file_paths) > _UPLOAD_MAX_FILES:
+            raise ValueError(
+                f"Too many files: {len(file_paths)} (maximum {_UPLOAD_MAX_FILES})"
+            )
 
         logger.info(f"Uploading {len(file_paths)} attachments to issue {issue_key}")
 
-        # Upload each attachment
         uploaded = []
         failed = []
 
@@ -820,7 +929,7 @@ class AttachmentsMixin(JiraClient, AttachmentsOperationsProto):
                 )
 
         return {
-            "success": True,
+            "success": len(failed) == 0 and len(uploaded) > 0,
             "issue_key": issue_key,
             "total": len(file_paths),
             "uploaded": uploaded,

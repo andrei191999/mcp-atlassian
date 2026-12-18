@@ -454,6 +454,7 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
     )
     from src.mcp_atlassian.servers.jira import (
         add_comment,
+        upload_attachment,
         add_issues_to_sprint,
         add_worklog,
         assign_issue,
@@ -561,6 +562,7 @@ def test_jira_mcp(mock_jira_fetcher, mock_base_jira_config):
     jira_sub_mcp.add_tool(move_issue)
     jira_sub_mcp.add_tool(move_issues_to_backlog)
     jira_sub_mcp.add_tool(add_comment)
+    jira_sub_mcp.add_tool(upload_attachment)
     jira_sub_mcp.add_tool(edit_comment)
     jira_sub_mcp.add_tool(add_worklog)
     jira_sub_mcp.add_tool(link_to_epic)
@@ -4423,3 +4425,42 @@ async def test_read_tool_fields_default_is_hash_seed_independent(tool_name):
     assert len(seen_defaults) == 1, (
         f"'{tool_name}' fields default differs by PYTHONHASHSEED: {seen_defaults}"
     )
+
+
+@pytest.mark.anyio
+async def test_upload_attachment_tool_delegates(jira_client, mock_jira_fetcher):
+    """jira_upload_attachment passes keys/paths to upload_attachments."""
+    mock_jira_fetcher.upload_attachments.return_value = {
+        "success": True,
+        "issue_key": "PROJ-1",
+        "total": 1,
+        "uploaded": [{"filename": "a.txt", "size": 1, "id": "1"}],
+        "failed": [],
+    }
+    response = await jira_client.call_tool(
+        "jira_upload_attachment",
+        {"issue_key": "PROJ-1", "file_paths": ["a.txt"]},
+    )
+    mock_jira_fetcher.upload_attachments.assert_called_once_with(
+        issue_key="PROJ-1", file_paths=["a.txt"]
+    )
+    assert json.loads(response.content[0].text)["success"] is True
+
+
+@pytest.mark.anyio
+async def test_upload_attachment_tool_validation(jira_client, mock_jira_fetcher):
+    """Empty / >20 file_paths and fetcher ValueError surface as ToolError."""
+    for paths in ([], [f"f{i}.txt" for i in range(21)]):
+        with pytest.raises(ToolError):
+            await jira_client.call_tool(
+                "jira_upload_attachment",
+                {"issue_key": "PROJ-1", "file_paths": paths},
+            )
+    mock_jira_fetcher.upload_attachments.assert_not_called()
+
+    mock_jira_fetcher.upload_attachments.side_effect = ValueError("boom")
+    with pytest.raises(ToolError, match="boom"):
+        await jira_client.call_tool(
+            "jira_upload_attachment",
+            {"issue_key": "PROJ-1", "file_paths": ["a.txt"]},
+        )

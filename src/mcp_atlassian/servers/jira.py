@@ -1250,6 +1250,59 @@ async def save_attachments(
 
 
 @jira_mcp.tool(
+    tags={"jira", "write", "toolset:jira_attachments"},
+    annotations={"title": "Upload Attachment", "destructiveHint": False},
+    meta=WRITE_TOOL_META,
+)
+@check_write_access
+async def upload_attachment(
+    ctx: Context,
+    issue_key: Annotated[
+        str,
+        Field(
+            description="Jira issue key (e.g., 'PROJ-123')",
+            pattern=ISSUE_KEY_PATTERN,
+        ),
+    ],
+    file_paths: Annotated[
+        list[str],
+        Field(
+            description=(
+                "Paths of local files to upload (1-20), relative to the server "
+                "working directory"
+            ),
+            min_length=1,
+            max_length=20,
+        ),
+    ],
+) -> str:
+    """Upload local files to a Jira issue as attachments.
+
+    Each file must be a regular file inside the server working directory. Paths
+    outside it, symlinks/junctions, and any path with a dot-prefixed component
+    (.env, .git/, .ssh/, .claude/, .jira-attachments/, ...) are refused, as are
+    files over 50 MB (override with JIRA_UPLOAD_ATTACHMENTS_MAX_BYTES env var).
+    Failures are reported per file; success is true only if every file uploaded.
+
+    Returns:
+        JSON: {success, issue_key, total, uploaded: [{filename, size, id}],
+        failed: [{filename, error}]}
+    """
+    from fastmcp.exceptions import ToolError
+
+    jira = await get_jira_fetcher(ctx)
+    try:
+        result = await run_jira_fetcher_call(
+            jira.upload_attachments,
+            issue_key=issue_key,
+            file_paths=file_paths,
+        )
+    except ValueError as e:
+        raise ToolError(str(e)) from e
+    return json.dumps(result, indent=2, ensure_ascii=False)
+
+
+@jira_mcp.tool(
     tags={"jira", "read", "toolset:jira_attachments"},
     annotations={"title": "Download Attachments", "readOnlyHint": True},
 )
